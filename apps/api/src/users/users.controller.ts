@@ -1,6 +1,24 @@
-import { Controller, Get, Query } from "@nestjs/common";
-import { type UserListQuery, UserListQuerySchema, type UserPage } from "@agent-console/shared";
-import { Roles } from "../access/access.decorators";
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Post,
+  Query,
+  Req,
+  UnauthorizedException,
+} from "@nestjs/common";
+import {
+  type CreateUserRequest,
+  CreateUserRequestSchema,
+  type UserListQuery,
+  UserListQuerySchema,
+  type UserPage,
+  type UserSummary,
+} from "@agent-console/shared";
+import { Audited, Roles } from "../access/access.decorators";
+import { clientInfo, type HttpRequest } from "../common/http";
 import { ZodValidationPipe } from "../common/zod-validation.pipe";
 import { UsersService } from "./users.service";
 
@@ -14,4 +32,21 @@ export class UsersController {
   list(@Query(new ZodValidationPipe(UserListQuerySchema)) query: UserListQuery): Promise<UserPage> {
     return this.users.list(query);
   }
+
+  @Roles("admin")
+  @Audited("user.created")
+  @Post()
+  @HttpCode(HttpStatus.CREATED)
+  create(
+    @Body(new ZodValidationPipe(CreateUserRequestSchema)) body: CreateUserRequest,
+    @Req() req: HttpRequest,
+  ): Promise<UserSummary> {
+    return this.users.create(body, requireAuth(req).userId, clientInfo(req));
+  }
+}
+
+/** AccessGuard has set req.auth on every role-restricted route. */
+function requireAuth(req: HttpRequest) {
+  if (!req.auth) throw new UnauthorizedException();
+  return req.auth;
 }
