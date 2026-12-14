@@ -225,6 +225,51 @@ export class AuthService {
     return { kind: "reuse" };
   }
 
+  /**
+   * Revokes the caller's session. The session is found by the access cookie, ignoring the access
+   * token's expiry (so logout works after it lapses), or else by an unexchanged refresh token.
+   * Writes auth.logout only when it actually revoked a live session.
+   */
+  async logout(
+    tokens: { accessToken?: string; refreshToken?: string },
+    client: ClientInfo,
+    now = new Date(),
+  ): Promise<void> {
+    const sessionSelect = { id: true, userId: true, revokedAt: true, expiresAt: true } as const;
+    let session = tokens.accessToken
+      ? await this.prisma.session.findUnique({
+          where: { accessTokenHash: hashToken(tokens.accessToken) },
+          select: sessionSelect,
+        })
+      : null;
+    if (!session && tokens.refreshToken) {
+      const token = await this.prisma.refreshToken.findUnique({
+        where: { tokenHash: hashToken(tokens.refreshToken) },
+        select: { rotatedAt: true, session: { select: sessionSelect } },
+      });
+      session = token && token.rotatedAt === null ? token.session : null;
+    }
+    if (!session || session.revokedAt !== null || session.expiresAt <= now) return;
+
+    const { id, userId } = session;
+    await this.prisma.$transaction(async (tx) => {
+      const revoked = await tx.session.updateMany({
+        where: { id, revokedAt: null },
+        data: { revokedAt: now, revokedReason: "logout" },
+      });
+      if (revoked.count === 0) return;
+      await this.audit.record(
+        {
+          actor: { type: "user", id: userId },
+          action: "auth.logout",
+          target: { type: "session", id },
+          ...client,
+        },
+        tx,
+      );
+    });
+  }
+
   /** Retries once on a MySQL deadlock or write conflict (Prisma P2034). On the retry, the losing
    * request sees the token as already exchanged and takes the reuse path. */
   private async retryOnWriteConflict<T>(run: () => Promise<T>): Promise<T> {

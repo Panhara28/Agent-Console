@@ -22,7 +22,7 @@ import { clientInfo, type HttpRequest, type HttpResponse } from "../common/http"
 import { ZodValidationPipe } from "../common/zod-validation.pipe";
 import { AuthService } from "./auth.service";
 import { clearSessionCookies, setSessionCookies } from "./cookies";
-import { REFRESH_COOKIE } from "../common/tokens";
+import { ACCESS_COOKIE, REFRESH_COOKIE } from "../common/tokens";
 import { RateLimiterUnavailableError } from "./login-rate-limiter.service";
 
 /** One message for unknown email, wrong password and disabled account. */
@@ -80,6 +80,26 @@ export class AuthController {
     }
     clearSessionCookies(res);
     throw new UnauthorizedException();
+  }
+
+  /**
+   * Public so it works when the access token has expired; it finds the session from the cookies
+   * itself. Always answers 204 and clears both cookies. The body must be `{}`.
+   */
+  @Public()
+  @Audited("auth.logout")
+  @Post("logout")
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async logout(
+    @Body(new ZodValidationPipe(EmptyBodySchema)) _body: Record<string, never>,
+    @Req() req: HttpRequest,
+    @Res({ passthrough: true }) res: HttpResponse,
+  ): Promise<void> {
+    await this.auth.logout(
+      { accessToken: req.cookies?.[ACCESS_COOKIE], refreshToken: req.cookies?.[REFRESH_COOKIE] },
+      clientInfo(req),
+    );
+    clearSessionCookies(res);
   }
 
   @Authenticated()
