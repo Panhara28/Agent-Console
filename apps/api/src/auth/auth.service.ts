@@ -71,15 +71,7 @@ export class AuthService {
 
     if (!user || !passwordOk || user.disabledAt !== null) {
       const reason = !user ? "unknown_account" : !passwordOk ? "bad_password" : "disabled";
-      await this.audit.record({
-        actor: { type: "anonymous" },
-        action: "auth.login_failed",
-        // Nothing about an unknown email is stored, not even a hash.
-        ...(user ? { target: { type: "user", id: user.id } } : {}),
-        metadata: { reason },
-        ...client,
-      });
-      return { kind: "invalid" };
+      return this.loginFailed(reason, client, user?.id);
     }
 
     // Hash outside the transaction: argon2 takes tens of milliseconds.
@@ -88,6 +80,15 @@ export class AuthService {
       : null;
 
     const tokens = await this.prisma.$transaction(async (tx) => {
+      // An admin may have disabled the account since the check above (argon2 runs in between).
+      // Lock the user's row and re-check, so a disable either commits first (and login fails) or
+      // waits for this transaction and then revokes the session it creates. Without this, the
+      // new session would survive the disable and come back on re-enable. FOR UPDATE rather
+      // than FOR SHARE: the rehash below writes this row, and upgrading a shared lock while a
+      // disable waits for the row would deadlock.
+      const current = await tx.$queryRaw<{ disabledAt: Date | null }[]>`
+        SELECT disabledAt FROM \`User\` WHERE id = ${user.id} FOR UPDATE`;
+      if (current.length === 0 || current[0]?.disabledAt !== null) return null;
       if (upgradedHash) {
         await tx.user.update({ where: { id: user.id }, data: { passwordHash: upgradedHash } });
       }
@@ -104,6 +105,7 @@ export class AuthService {
       );
       return issued.tokens;
     });
+    if (!tokens) return this.loginFailed("disabled", client, user.id);
 
     await this.limiter.resetEmail(user.email);
     return { kind: "ok", user: { id: user.id, email: user.email, role: user.role }, tokens };
@@ -367,6 +369,23 @@ export class AuthService {
 
     await this.limiter.resetPasswordChange(userId);
     return { kind: "ok", tokens };
+  }
+
+  /** The single failure path: the same 401 for every reason, audited with the reason only. */
+  private async loginFailed(
+    reason: "unknown_account" | "bad_password" | "disabled",
+    client: ClientInfo,
+    userId?: string,
+  ): Promise<LoginOutcome> {
+    await this.audit.record({
+      actor: { type: "anonymous" },
+      action: "auth.login_failed",
+      // Nothing about an unknown email is stored, not even a hash.
+      ...(userId ? { target: { type: "user", id: userId } } : {}),
+      metadata: { reason },
+      ...client,
+    });
+    return { kind: "invalid" };
   }
 
   private async rateLimited(

@@ -4,6 +4,7 @@ import * as argon2 from "argon2";
 import type Redis from "ioredis";
 import request from "supertest";
 import { MeResponseSchema } from "@agent-console/shared";
+import { PasswordService } from "../src/auth/password.service";
 import { PrismaService } from "../src/prisma/prisma.service";
 import {
   clearRedisPrefix,
@@ -285,5 +286,64 @@ describe("login rate limits (e2e)", () => {
       await postJson(app, "/auth/login", { email: uniqueEmail(), password: "wrong" }).expect(401);
     }
     await postJson(app, "/auth/login", { email: uniqueEmail(), password: "wrong" }).expect(429);
+  });
+
+  describe("racing an admin disable", () => {
+    /** Runs `during` right after the password check, before login's transaction. */
+    async function loginWhile(
+      user: { email: string; password: string },
+      during: () => Promise<unknown>,
+    ) {
+      const realVerify = PasswordService.prototype.verify;
+      const spy = jest
+        .spyOn(PasswordService.prototype, "verify")
+        .mockImplementation(async function (this: PasswordService, hash: string, password: string) {
+          const ok = await realVerify.call(this, hash, password);
+          await during();
+          return ok;
+        });
+      try {
+        return await postJson(app, "/auth/login", { email: user.email, password: user.password });
+      } finally {
+        spy.mockRestore();
+      }
+    }
+
+    const disableNow = (userId: string) =>
+      prisma.$transaction([
+        prisma.user.update({ where: { id: userId }, data: { disabledAt: new Date() } }),
+        prisma.session.updateMany({
+          where: { userId, revokedAt: null },
+          data: { revokedAt: new Date(), revokedReason: "user_disabled" },
+        }),
+      ]);
+
+    it("returns 401 and creates no session if the account is disabled after the password check", async () => {
+      const user = await userWithPassword(prisma, { role: "operator" });
+      const res = await loginWhile(user, () => disableNow(user.id));
+      expect(res.status).toBe(401);
+      expect(res.headers["set-cookie"] ?? []).toEqual(
+        expect.not.arrayContaining([expect.stringMatching(/=[^;]+;/)]),
+      );
+      // No session exists that re-enabling the account would bring back.
+      expect(await prisma.session.count({ where: { userId: user.id } })).toBe(0);
+      expect(
+        await prisma.auditLog.findMany({
+          where: { targetId: user.id, action: { in: ["auth.login", "auth.login_failed"] } },
+          select: { action: true, metadata: true },
+        }),
+      ).toEqual([{ action: "auth.login_failed", metadata: { reason: "disabled" } }]);
+
+      // Re-enabling doesn't revive anything: the user has to log in again.
+      await prisma.user.update({ where: { id: user.id }, data: { disabledAt: null } });
+      expect(await prisma.session.count({ where: { userId: user.id, revokedAt: null } })).toBe(0);
+    });
+
+    it("still logs in when nothing changes during the password check", async () => {
+      const user = await userWithPassword(prisma, { role: "operator" });
+      const res = await loginWhile(user, async () => undefined);
+      expect(res.status).toBe(200);
+      expect(await prisma.session.count({ where: { userId: user.id, revokedAt: null } })).toBe(1);
+    });
   });
 });
