@@ -1,0 +1,23 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+
+# pnpm 10 blocks dependency install scripts by default. Allow only the ones we need.
+onlyBuiltDependencies:
+  - prisma
+  - "@prisma/engines"
+# Optional native watcher for `jest --watch`; prebuilt binaries are used instead.
+ignoredBuiltDependencies:
+  - "@parcel/watcher"
+
+# Supply-chain hardening (flagged by semgrep's pnpm rules).
+# Wait 7 days before installing newly published versions.
+minimumReleaseAge: 10080
+# Refuse versions whose publish trust level is lower than earlier versions (e.g. lost provenance).
+trustPolicy: no-downgrade
+# Transitive dependencies may only come from the registry, not git URLs or tarballs.
+blockExoticSubdeps: true
+# Only apply the trust check to versions published in the last 30 days, where a takeover is most
+# likely. Older maintainer backports published without provenance (e.g. eslint-import-resolver-typescript
+# 3.10.1, undici-types 6.21.0) would otherwise be flagged as downgrades.
+trustPolicyIgnoreAfter: 43200

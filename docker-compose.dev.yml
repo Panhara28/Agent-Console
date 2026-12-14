@@ -1,0 +1,48 @@
+# Local development services only (MySQL + Redis). Never use this file in production.
+# Usage: docker compose -f docker-compose.dev.yml up -d
+# Ports are bound to 127.0.0.1 so the services are not reachable from the network.
+# Set MYSQL_HOST_PORT / REDIS_HOST_PORT if 3306 / 6379 are already in use.
+# Values come from your shell or a local .env; the defaults match .env.example.
+
+name: agent-console-dev
+
+services:
+  mysql:
+    image: mysql:8.4 # same tag as CI and deploy/docker-compose.yml
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change-me}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-agent_console}
+      MYSQL_USER: ${MYSQL_USER:-app}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-change-me}
+    ports:
+      - "127.0.0.1:${MYSQL_HOST_PORT:-3306}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -p$${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine # same tag as CI and deploy/docker-compose.yml
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-change-me}
+    command:
+      ["redis-server", "--requirepass", "${REDIS_PASSWORD:-change-me}", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
+    volumes:
+      - redis-data:/data
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", 'redis-cli -a "$${REDIS_PASSWORD}" --no-auth-warning ping | grep PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  mysql-data:
+  redis-data:

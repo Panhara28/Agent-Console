@@ -30,7 +30,7 @@ The agent must follow the SOP, security review and DevOps rules in the target re
 - **Monorepo:** pnpm workspaces + Turborepo
   - `apps/web`: Next.js (App Router), TypeScript, shadcn/ui, TanStack Query, React Flow (pipeline diagram)
   - `apps/api`: NestJS, Prisma, MySQL 8, BullMQ, Redis, Server-Sent Events for live updates
-  - `apps/worker`: Node.js + TypeScript worker using the **Claude Agent SDK** (`@anthropic-ai/claude-agent-sdk`) that consumes BullMQ jobs
+  - `apps/worker`: Node.js + TypeScript worker that consumes BullMQ jobs and runs the agent through an **`AgentRunner` interface** (see "Agent runner" below)
   - `packages/shared`: zod schemas and TypeScript types shared by all apps (jobs, findings, events)
 - **GitHub:** a GitHub App (Octokit), verified webhooks, short-lived installation tokens
 - **Hosting:**
@@ -41,7 +41,7 @@ The agent must follow the SOP, security review and DevOps rules in the target re
 ## 3. Architecture
 
 ```
-Next.js (web) ──HTTPS──► NestJS (api) ──BullMQ──► worker (Agent SDK, one Docker sandbox per job)
+Next.js (web) ──HTTPS──► NestJS (api) ──BullMQ──► worker (AgentRunner, one Docker sandbox per job)
      ▲                      │   ▲                     │
      └──── SSE events ──────┘   └──── job events ─────┘
                             │
@@ -50,7 +50,21 @@ Next.js (web) ──HTTPS──► NestJS (api) ──BullMQ──► worker (Ag
 
 - The **web** app never talks to GitHub or Anthropic directly. Everything goes through the API.
 - The **API** owns authentication, roles, approvals, the job queue, webhooks and the audit log.
-- The **worker** clones the repo into a fresh, throwaway sandbox for each job, runs the Agent SDK with the repo's own `.claude` settings (`settingSources` set to include the project), streams events back, and pushes only to a new branch.
+- The **worker** clones the repo into a fresh, throwaway sandbox for each job, runs the agent through `AgentRunner` with the repo's own `.claude` settings, streams events back, and pushes only to a new branch.
+
+### Agent runner
+
+The worker never calls a model directly. It calls an `AgentRunner` interface (defined in `apps/worker`, with its event types in `packages/shared`): it takes the working directory, the prompt, the allowed tools and the limits, and returns a stream of events plus a final result (text, turns used, estimated cost, exit status).
+
+- **First implementation: `ClaudeCliRunner`.** It spawns the Claude Code CLI as a child process (no shell, arguments passed as an array):
+  `claude -p <prompt> --output-format stream-json --verbose --max-turns <n> --allowedTools <list>`
+  - Authentication is the team's Claude subscription through `CLAUDE_CODE_OAUTH_TOKEN` (worker only). No `ANTHROPIC_API_KEY`.
+  - It runs with the cloned repo as its working directory, so the repo's `.claude/settings.json` permissions and hooks apply. Load project settings only, so nothing from the worker host's user settings leaks in.
+  - `--allowedTools` is an explicit per-job-type list (for example, `security_review` and `explain_finding` get read-only tools). Never `--dangerously-skip-permissions`, and never a `bypassPermissions` permission mode.
+  - It parses the stream-json lines, validates each event with zod, and turns them into `log` / `stage_changed` events. It kills the process (and the sandbox) when the time limit or the cost cap is reached, using the cost reported in the stream.
+  - Set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` so the CLI makes no telemetry or update calls.
+  - The CLI (`@anthropic-ai/claude-code`) version is pinned in the sandbox image. Verify flag names against that version in Phase 3.
+- **Later option: `AgentSdkRunner`**, using the Claude Agent SDK (`@anthropic-ai/claude-agent-sdk`) with an `ANTHROPIC_API_KEY`. It must implement the same interface and pass the same tests, so switching is a configuration change.
 
 ### Data model (starting point; the planner may refine it)
 
@@ -73,7 +87,7 @@ Next.js (web) ──HTTPS──► NestJS (api) ──BullMQ──► worker (Ag
 | `implement_fix` | starts only after the plan is approved: runs the `feature-workflow` skill and pushes a branch | a branch and a draft PR |
 | `run_checks` | runs the `test-runner` subagent | a test report as JSON |
 
-**Structured output:** use the Agent SDK's structured-output option if it has one. Otherwise, ask for a single fenced JSON block, parse it and validate it with zod. Store invalid output as a failed job with the raw text. Never guess or repair it silently.
+**Structured output:** take the final `result` from the stream-json output and ask the agent for a single fenced JSON block in it (or use the runner's structured-output option if it has one), then parse it and validate it with zod. Store invalid output as a failed job with the raw text. Never guess or repair it silently.
 
 ## 4. Phases (one PR each)
 
@@ -100,7 +114,7 @@ Each phase must meet the Definition of Done in `CLAUDE.md` and pass CI and the s
 - A BullMQ queue. A worker that runs a `security_review` job in a sandbox (section 5) and stores the findings.
 - Stream events (`stage_changed`, `log`, `finding`, `job_finished`) to the API, and from the API to the browser over SSE (authenticated, scoped to runs the user can see).
 - Enforce per-job limits: maximum turns, maximum cost, and a time limit.
-- **Accept when:** one click on a connected repo gives findings stored in the database; a test runs the worker against a fixture repo with the Agent SDK mocked.
+- **Accept when:** one click on a connected repo gives findings stored in the database; a test runs the worker against a fixture repo with the `AgentRunner` mocked (a fake runner that replays recorded stream-json output).
 
 **Phase 4: Dashboard UI**
 - Pages: Repositories, Runs, Run detail (React Flow pipeline + live log + findings), Findings (filter by severity and status), Audit log (admins only).
@@ -127,16 +141,16 @@ Each phase must meet the Definition of Done in `CLAUDE.md` and pass CI and the s
 
 This app runs an AI agent that writes code and has GitHub access, so treat it as a high-risk system.
 
-**Threat model, briefly:** the main risks are (1) **prompt injection** through repo files, issue text, PR comments or dependency code, which could make the agent misuse its tools; (2) theft of the Anthropic key or GitHub tokens; (3) a user starting actions their role doesn't allow; (4) runaway cost.
+**Threat model, briefly:** the main risks are (1) **prompt injection** through repo files, issue text, PR comments or dependency code, which could make the agent misuse its tools; (2) theft of the Claude OAuth token or GitHub tokens; (3) a user starting actions their role doesn't allow; (4) runaway cost.
 
 1. **Sandbox per job:**
    - A fresh container per job, running as a non-root user, with a read-only root filesystem plus a writable work directory.
    - CPU, memory and PID limits, and a hard time limit.
    - The container is destroyed after the job.
    - The worker must **not** mount the host Docker socket. Use a hardened sandbox runtime (gVisor/runsc, Sysbox, or Firecracker) or a dedicated sandbox host. The planner proposes the design in Phase 3, and a human must approve it.
-2. **Network egress allowlist for the worker:** only `api.anthropic.com`, `github.com`, `api.github.com`, and the package registries. Block everything else.
+2. **Network egress allowlist for the worker:** only `api.anthropic.com`, `github.com`, `api.github.com`, and the package registries. Block everything else. If the pinned Claude CLI needs another Anthropic host, add it only after checking it in Phase 3 and recording why.
 3. **No production secrets in the sandbox.** The worker gets:
-   - the Anthropic key
+   - the Claude OAuth token (`CLAUDE_CODE_OAUTH_TOKEN`), passed only to the `claude` process
    - a GitHub installation token scoped to one repository, valid for at most 1 hour, minted per job
    It gets nothing else.
 4. **GitHub App least privilege:**
@@ -148,7 +162,7 @@ This app runs an AI agent that writes code and has GitHub access, so treat it as
    - No administration, workflows or secrets permissions.
 
    Branch protection on `main` stops the agent from merging. The worker code must also never call merge.
-5. **The agent's power is limited by the repo's guardrails.** The worker always loads the target repo's `.claude/settings.json` permissions and hooks. It never uses `bypassPermissions`.
+5. **The agent's power is limited by the repo's guardrails.** The worker always loads the target repo's `.claude/settings.json` permissions and hooks. It never uses `--dangerously-skip-permissions` or a `bypassPermissions` permission mode, and every run passes an explicit `--allowedTools` list.
 6. **Treat untrusted input as data.** Repo content, issue and PR text, and agent output are untrusted.
    - Agent output is rendered as escaped text or sanitized markdown, never `dangerouslySetInnerHTML`.
    - Agent output can't approve anything or change roles.
