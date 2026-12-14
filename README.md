@@ -83,4 +83,4 @@ Health endpoints: api `GET http://localhost:4000/health`, worker `GET http://loc
 
 ### Dependency policy
 
-`pnpm-workspace.yaml` refuses package versions published less than 7 days ago (`minimumReleaseAge`), trust downgrades on recent versions (`trustPolicy`), and transitive dependencies from outside the registry (`blockExoticSubdeps`). If `pnpm add` fails with `ERR_PNPM_NO_MATURE_MATCHING_VERSION`, pick an older version rather than weakening the setting.
+`pnpm-workspace.yaml` refuses package versions published less than 7 days ago (`minimumReleaseAge`), trust downgrades on recent versions (`trustPolicy`), and transitive dependencies from outside the registry (`blockExoticSubdeps`). If `pnpm add` fails with `ERR_PNPM_NO_MATURE_MATCHING_VERSION`, pick an older version rather than weakening the setting. For an urgent security patch that is less than 7 days old, add only that package to `minimumReleaseAgeExclude`, with a comment and a reviewer's approval in the PR.
