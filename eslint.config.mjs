@@ -2,6 +2,9 @@
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
 
+// Logger and console method names checked by the "never log requests" rule (apps/api).
+const LOG_METHODS = "/^(log|info|warn|error|debug|verbose|fatal|trace)$/";
+
 export default tseslint.config(
   {
     ignores: [
@@ -34,6 +37,15 @@ export default tseslint.config(
         {
           selector: "MemberExpression[property.name=/^\\$(query|execute)RawUnsafe$/]",
           message: "Unsafe raw SQL is not allowed; use $queryRaw/$executeRaw tagged templates.",
+        },
+        // Never log requests, responses, headers or cookies: they carry session tokens.
+        {
+          selector: `CallExpression[callee.property.name=${LOG_METHODS}] > Identifier.arguments[name=/^(req|request|res|response)$/]`,
+          message: "Don't log request or response objects: they carry session cookies.",
+        },
+        {
+          selector: `CallExpression[callee.property.name=${LOG_METHODS}] MemberExpression[property.name=/^(headers|rawHeaders|cookies|signedCookies)$/]`,
+          message: "Don't log headers or cookies: they carry session tokens.",
         },
       ],
       "no-restricted-properties": [

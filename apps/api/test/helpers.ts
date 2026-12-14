@@ -1,6 +1,6 @@
 import "reflect-metadata";
 import { randomUUID } from "node:crypto";
-import type { INestApplication, Type } from "@nestjs/common";
+import type { INestApplication, LoggerService, Type } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import request from "supertest";
 import type { Role } from "@agent-console/shared";
@@ -28,6 +28,8 @@ export interface TestAppOptions {
   /** Overrides for the login rate limiter. Every app gets its own Redis key prefix, and a high
    * per-IP limit unless a test sets one (all test requests come from the same address). */
   rateLimit?: Partial<LoginRateLimitOptions>;
+  /** Replaces Nest's logger (the log-hygiene test captures everything logged). */
+  logger?: LoggerService;
 }
 
 /** The real app (same HTTP settings as main.ts), plus optional test-only modules. */
@@ -48,7 +50,10 @@ export async function createTestApp(
     .overrideProvider(LOGIN_RATE_LIMIT_OPTIONS)
     .useValue(rateLimit)
     .compile();
-  const app = moduleRef.createNestApplication({ bodyParser: false });
+  const app = moduleRef.createNestApplication({
+    bodyParser: false,
+    ...(options.logger ? { logger: options.logger } : {}),
+  });
   configureApp(app, config);
   await app.init();
   return app;
