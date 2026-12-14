@@ -16,7 +16,13 @@ describe("LoginRateLimiter on real Redis (e2e)", () => {
   });
 
   beforeEach(() => {
-    options = { prefix: uniqueRateLimitPrefix(), ipLimit: 20, emailLimit: 5, windowMs: 60_000 };
+    options = {
+      prefix: uniqueRateLimitPrefix(),
+      ipLimit: 20,
+      emailLimit: 5,
+      passwordChangeLimit: 5,
+      windowMs: 60_000,
+    };
     limiter = new LoginRateLimiter(redis, options);
   });
 
@@ -86,5 +92,43 @@ describe("LoginRateLimiter on real Redis (e2e)", () => {
     for (let i = 0; i < 6; i++) await limiter.hitEmail("a@example.com");
     await limiter.resetEmail("A@example.com");
     expect((await limiter.hitEmail("a@example.com")).allowed).toBe(true);
+  });
+
+  describe("password-change bucket", () => {
+    it("allows 5 attempts per user and refuses the 6th, once-over reported once", async () => {
+      for (let i = 1; i <= 5; i++) {
+        expect((await limiter.hitPasswordChange("user-1")).allowed).toBe(true);
+      }
+      const sixth = await limiter.hitPasswordChange("user-1");
+      expect(sixth).toMatchObject({ allowed: false, firstOverLimit: true });
+      expect(sixth.retryAfterSeconds).toBeGreaterThan(0);
+      expect(sixth.retryAfterSeconds).toBeLessThanOrEqual(60);
+      expect(await limiter.hitPasswordChange("user-1")).toMatchObject({
+        allowed: false,
+        firstOverLimit: false,
+      });
+    });
+
+    it("keeps users apart and doesn't share counters with the login buckets", async () => {
+      for (let i = 1; i <= 6; i++) await limiter.hitPasswordChange("user-1");
+      expect((await limiter.hitPasswordChange("user-2")).allowed).toBe(true);
+      expect((await limiter.hitEmail("user-1")).allowed).toBe(true);
+      expect((await limiter.hitIp("user-1")).allowed).toBe(true);
+    });
+
+    it("counts parallel attempts exactly", async () => {
+      const results = await Promise.all(
+        Array.from({ length: 12 }, () => limiter.hitPasswordChange("user-3")),
+      );
+      expect(results.filter((r) => r.allowed)).toHaveLength(5);
+      expect(results.filter((r) => r.firstOverLimit)).toHaveLength(1);
+    });
+
+    it("starts again after a reset", async () => {
+      for (let i = 1; i <= 6; i++) await limiter.hitPasswordChange("user-4");
+      expect((await limiter.hitPasswordChange("user-4")).allowed).toBe(false);
+      await limiter.resetPasswordChange("user-4");
+      expect((await limiter.hitPasswordChange("user-4")).allowed).toBe(true);
+    });
   });
 });

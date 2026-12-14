@@ -11,6 +11,8 @@ export interface LoginRateLimitOptions {
   ipLimit: number;
   /** Attempts per window against one account (or one unknown email). */
   emailLimit: number;
+  /** Password-change attempts per window for one signed-in user. */
+  passwordChangeLimit: number;
   windowMs: number;
 }
 
@@ -20,10 +22,11 @@ export const DEFAULT_LOGIN_RATE_LIMIT: LoginRateLimitOptions = {
   prefix: "rl:login:",
   ipLimit: 20,
   emailLimit: 5,
+  passwordChangeLimit: 5,
   windowMs: 15 * 60_000,
 };
 
-export type RateLimitScope = "ip" | "email";
+export type RateLimitScope = "ip" | "email" | "pwchange";
 
 export interface RateLimitResult {
   allowed: boolean;
@@ -123,6 +126,23 @@ export class LoginRateLimiter {
 
   hitEmail(email: string): Promise<RateLimitResult> {
     return this.hit(this.key("email", emailBucketId(email)), this.options.emailLimit);
+  }
+
+  /**
+   * Counts one attempt to change a user's own password (right or wrong). The id is the user's
+   * uuid, which isn't secret, so it is used as is.
+   */
+  hitPasswordChange(userId: string): Promise<RateLimitResult> {
+    return this.hit(this.key("pwchange", userId), this.options.passwordChangeLimit);
+  }
+
+  /** After a successful password change the user's counter starts again. */
+  async resetPasswordChange(userId: string): Promise<void> {
+    try {
+      await this.redis.del(this.key("pwchange", userId));
+    } catch {
+      // The counter expires on its own; the change itself succeeded.
+    }
   }
 
   /** After a successful login the account's counter starts again. The IP counter doesn't. */

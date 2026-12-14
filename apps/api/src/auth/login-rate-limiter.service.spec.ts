@@ -60,6 +60,41 @@ describe("LoginRateLimiter", () => {
   });
 });
 
+describe("LoginRateLimiter password-change bucket", () => {
+  it("uses its own key, per user id", () => {
+    const limiter = new LoginRateLimiter({} as Redis, DEFAULT_LOGIN_RATE_LIMIT);
+    expect(limiter.key("pwchange", "u-1")).toBe("rl:login:pwchange:u-1");
+  });
+
+  it("defaults to 5 attempts", () => {
+    expect(DEFAULT_LOGIN_RATE_LIMIT.passwordChangeLimit).toBe(5);
+  });
+
+  it("fails closed when Redis errors", async () => {
+    const chain = {
+      incr: () => chain,
+      pexpire: () => chain,
+      pttl: () => chain,
+      exec: () => Promise.reject(new Error("ECONNREFUSED")),
+    };
+    const limiter = new LoginRateLimiter(
+      { multi: () => chain } as unknown as Redis,
+      DEFAULT_LOGIN_RATE_LIMIT,
+    );
+    await expect(limiter.hitPasswordChange("u-1")).rejects.toBeInstanceOf(
+      RateLimiterUnavailableError,
+    );
+  });
+
+  it("doesn't throw when resetting fails", async () => {
+    const limiter = new LoginRateLimiter(
+      { del: () => Promise.reject(new Error("down")) } as unknown as Redis,
+      DEFAULT_LOGIN_RATE_LIMIT,
+    );
+    await expect(limiter.resetPasswordChange("u-1")).resolves.toBeUndefined();
+  });
+});
+
 describe("ipBucketId", () => {
   it.each([
     ["203.0.113.7", "203.0.113.7"],
