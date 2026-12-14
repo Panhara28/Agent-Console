@@ -74,10 +74,15 @@ describe("active-admin lock scope (e2e)", () => {
       admins.map((a) => a.userId).sort(),
     );
     expect(new Set(primary.map((l) => l.lock_mode))).toEqual(new Set(["X,REC_NOT_GAP"]));
-    // Index locks: the two matching entries plus at most the one entry (or supremum) that ends
-    // the range. Nothing else in the table.
+    // Index locks: only inside the admin part of the index (role is an ENUM stored by position,
+    // admin = 4), or the supremum record that ends it. Their number isn't fixed: entries other
+    // tests left delete-marked and not yet purged are locked too, but they are still admin
+    // entries, never another role's.
     expect(secondary.length).toBeGreaterThanOrEqual(2);
-    expect(secondary.length).toBeLessThanOrEqual(3);
+    const outsideAdminRange = secondary.filter(
+      (lock) => lock.lock_data !== "supremum pseudo-record" && !lock.lock_data.startsWith("4, "),
+    );
+    expect(outsideAdminRange).toEqual([]);
     expect(locks.length).toBeLessThan(totalUsers);
     expect(
       locks.filter((l) => !["PRIMARY", "User_role_disabledAt_idx"].includes(l.index_name)),
