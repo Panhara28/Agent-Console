@@ -288,18 +288,22 @@ describe("login rate limits (e2e)", () => {
     await postJson(app, "/auth/login", { email: uniqueEmail(), password: "wrong" }).expect(429);
   });
 
-  describe("racing an admin disable", () => {
-    /** Runs `during` right after the password check, before login's transaction. */
+  describe("racing an admin disable or a password change", () => {
+    /** Runs `during` once, right after the first password check (before login's transaction). */
     async function loginWhile(
       user: { email: string; password: string },
       during: () => Promise<unknown>,
     ) {
       const realVerify = PasswordService.prototype.verify;
+      let ran = false;
       const spy = jest
         .spyOn(PasswordService.prototype, "verify")
         .mockImplementation(async function (this: PasswordService, hash: string, password: string) {
           const ok = await realVerify.call(this, hash, password);
-          await during();
+          if (!ran) {
+            ran = true;
+            await during();
+          }
           return ok;
         });
       try {
@@ -337,6 +341,50 @@ describe("login rate limits (e2e)", () => {
       // Re-enabling doesn't revive anything: the user has to log in again.
       await prisma.user.update({ where: { id: user.id }, data: { disabledAt: null } });
       expect(await prisma.session.count({ where: { userId: user.id, revokedAt: null } })).toBe(0);
+    });
+
+    it("returns 401 and creates no session if the password is changed after the password check", async () => {
+      // An attacker who knows the old password logs in while the owner changes it: the change
+      // revokes every session, so login must not add one from the old password afterwards.
+      const user = await userWithPassword(prisma, { role: "operator" });
+      const newHash = await new PasswordService().hash(`new-${randomUUID()}`);
+      const res = await loginWhile(user, () =>
+        prisma.$transaction([
+          prisma.user.update({ where: { id: user.id }, data: { passwordHash: newHash } }),
+          prisma.session.updateMany({
+            where: { userId: user.id, revokedAt: null },
+            data: { revokedAt: new Date(), revokedReason: "password_change" },
+          }),
+        ]),
+      );
+      expect(res.status).toBe(401);
+      expect(await prisma.session.count({ where: { userId: user.id, revokedAt: null } })).toBe(0);
+      const stored = await prisma.user.findUniqueOrThrow({
+        where: { id: user.id },
+        select: { passwordHash: true },
+      });
+      expect(stored.passwordHash).toBe(newHash); // login didn't rehash over the new password
+      expect(
+        await prisma.auditLog.findMany({
+          where: { targetId: user.id, action: { in: ["auth.login", "auth.login_failed"] } },
+          select: { action: true, metadata: true },
+        }),
+      ).toEqual([{ action: "auth.login_failed", metadata: { reason: "bad_password" } }]);
+    });
+
+    it("still logs in if another login re-hashed the same password meanwhile", async () => {
+      const user = await userWithPassword(prisma, { role: "operator" });
+      const sameHash = await new PasswordService().hash(user.password); // new salt, same password
+      const res = await loginWhile(user, () =>
+        prisma.user.update({ where: { id: user.id }, data: { passwordHash: sameHash } }),
+      );
+      expect(res.status).toBe(200);
+      const stored = await prisma.user.findUniqueOrThrow({
+        where: { id: user.id },
+        select: { passwordHash: true },
+      });
+      expect(stored.passwordHash).toBe(sameHash);
+      expect(await prisma.session.count({ where: { userId: user.id, revokedAt: null } })).toBe(1);
     });
 
     it("still logs in when nothing changes during the password check", async () => {

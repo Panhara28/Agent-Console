@@ -80,16 +80,26 @@ export class AuthService {
       : null;
 
     const tokens = await this.prisma.$transaction(async (tx) => {
-      // An admin may have disabled the account since the check above (argon2 runs in between).
-      // Lock the user's row and re-check, so a disable either commits first (and login fails) or
-      // waits for this transaction and then revokes the session it creates. Without this, the
-      // new session would survive the disable and come back on re-enable. FOR UPDATE rather
-      // than FOR SHARE: the rehash below writes this row, and upgrading a shared lock while a
-      // disable waits for the row would deadlock.
-      const current = await tx.$queryRaw<{ disabledAt: Date | null }[]>`
-        SELECT disabledAt FROM \`User\` WHERE id = ${user.id} FOR UPDATE`;
-      if (current.length === 0 || current[0]?.disabledAt !== null) return null;
-      if (upgradedHash) {
+      // Since the checks above (argon2 runs in between), an admin may have disabled the account,
+      // or the owner may have changed the password (which revokes every session). Lock the
+      // user's row and re-check both, so a disable or password change either commits first (and
+      // login fails as it would have) or waits for this transaction and then revokes the session
+      // it creates. Without this, the new session would survive the disable (and come back on
+      // re-enable) or the password change. FOR UPDATE rather than FOR SHARE: the rehash below
+      // writes this row, and upgrading a shared lock while another writer waits would deadlock.
+      const current = await tx.$queryRaw<{ disabledAt: Date | null; passwordHash: string }[]>`
+        SELECT disabledAt, passwordHash FROM \`User\` WHERE id = ${user.id} FOR UPDATE`;
+      const row = current[0];
+      if (!row || row.disabledAt !== null) return "disabled" as const;
+      // The hash changed after it was verified: a password change, or another login of the same
+      // user upgrading the hash (same password, new string). Verify against the current hash;
+      // only the current password passes. Rare, so the argon2 work under the row lock is fine.
+      const hashChanged = row.passwordHash !== user.passwordHash;
+      if (hashChanged && !(await this.passwords.verify(row.passwordHash, input.password))) {
+        return "bad_password" as const;
+      }
+      // Never overwrite a hash someone else wrote meanwhile; a later login upgrades it if needed.
+      if (upgradedHash && !hashChanged) {
         await tx.user.update({ where: { id: user.id }, data: { passwordHash: upgradedHash } });
       }
       const issued = await createSession(tx, user.id, client, now);
@@ -98,14 +108,16 @@ export class AuthService {
           actor: { type: "user", id: user.id },
           action: "auth.login",
           target: { type: "session", id: issued.sessionId },
-          ...(upgradedHash ? { metadata: { argon2ParamsUpgraded: true } } : {}),
+          ...(upgradedHash && !hashChanged ? { metadata: { argon2ParamsUpgraded: true } } : {}),
           ...client,
         },
         tx,
       );
       return issued.tokens;
     });
-    if (!tokens) return this.loginFailed("disabled", client, user.id);
+    if (tokens === "disabled" || tokens === "bad_password") {
+      return this.loginFailed(tokens, client, user.id);
+    }
 
     await this.limiter.resetEmail(user.email);
     return { kind: "ok", user: { id: user.id, email: user.email, role: user.role }, tokens };
