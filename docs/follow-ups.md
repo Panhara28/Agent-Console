@@ -23,7 +23,7 @@ Open items found during Phase 0 that are outside its scope. Move each one to a G
 
 The agent's permission rules don't let it edit the env example file, so a human makes these changes:
 
-- [ ] Add `MYSQL_HOST_PORT=3306` and `REDIS_HOST_PORT=6379` (used by `docker-compose.dev.yml`).
+- [x] Add `MYSQL_HOST_PORT=3306` and `REDIS_HOST_PORT=6379` (used by `docker-compose.dev.yml`).
 - [ ] Replace the `ANTHROPIC_API_KEY` line with `CLAUDE_CODE_OAUTH_TOKEN=change-me` (worker only, created with `claude setup-token`; never the web app or api).
 
 ## Repository setup
