@@ -3,11 +3,13 @@ import { randomUUID } from "node:crypto";
 import type { INestApplication, Type } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import type { Role } from "@agent-console/shared";
+import type Redis from "ioredis";
 import { configureApp } from "../src/app";
 import { AppModule } from "../src/app.module";
 import { type AppConfig, loadEnv } from "../src/config/env";
 import { ACCESS_COOKIE, generateToken, hashToken } from "../src/common/tokens";
 import { PrismaService } from "../src/prisma/prisma.service";
+import { createRedisClient } from "../src/redis/redis.module";
 
 export const TEST_ORIGIN = "http://localhost:3000";
 
@@ -59,4 +61,24 @@ export async function signedInUser(
     },
   });
   return { userId: user.id, cookie: `${ACCESS_COOKIE}=${token}` };
+}
+
+/** A Redis client for tests, on the same REDIS_URL as the app. */
+export function testRedis(): Redis {
+  return createRedisClient(testConfig().REDIS_URL);
+}
+
+/** A unique rate-limit key prefix, so test files and runs never share counters. */
+export function uniqueRateLimitPrefix(): string {
+  return `test:rl:${randomUUID()}:`;
+}
+
+/** Deletes every key under a test prefix. */
+export async function clearRedisPrefix(redis: Redis, prefix: string): Promise<void> {
+  let cursor = "0";
+  do {
+    const [next, keys] = await redis.scan(cursor, "MATCH", `${prefix}*`, "COUNT", 100);
+    if (keys.length > 0) await redis.del(...keys);
+    cursor = next;
+  } while (cursor !== "0");
 }
