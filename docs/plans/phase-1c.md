@@ -94,7 +94,7 @@ Role change and disable run in `prisma.$transaction(fn)` (REPEATABLE READ):
 6. Apply the change with an explicit `select`. Disable also calls `revokeUserSessions(…, "user_disabled")`. Write the audit row on `tx`.
 7. Wrap in the shared write-conflict retry (one retry on `P2034`).
 
-Enable doesn't take the lock. The app DB user already has `UPDATE` on `User`, which `FOR UPDATE` needs; `db-privileges.e2e-spec.ts` gets a check.
+Enable doesn't take the lock _(changed in implementation: see below)_. The app DB user already has `UPDATE` on `User`, which `FOR UPDATE` needs; `db-privileges.e2e-spec.ts` gets a check.
 
 ### Endpoints (`UsersModule`, every handler `@Roles("admin")`, every input through `ZodValidationPipe`)
 
@@ -116,6 +116,12 @@ In `AuthController` (it sets cookies). Body: `ChangePasswordRequestSchema`.
 ### Rate limiter
 
 Extend `LoginRateLimiter` with `passwordChangeLimit` (default 5) and `hitPasswordChange(userId)` / `resetPasswordChange(userId)`, key `${prefix}pwchange:{userId}`, reusing the private `hit()` and the injectable prefix.
+
+### Changes made during implementation
+
+- **Check order in `lockForAdminChange`:** the last-admin rule (409) runs before the actor re-check (403). With the order above, an actor who is still an admin acting on a different admin always leaves at least two in the set, so the 409 could never fire and a race loser got 403. Every success path still requires the actor in the locked set.
+- **Create and enable re-check the actor inside the transaction** (security review LOW #1). Create takes `FOR SHARE` on the actor row as its first statement. Enable takes the active-admin lock first, in the same order as disable and role change, to avoid a lock-order deadlock (review INFO #6). Both return 403 if the actor stopped being an active admin.
+- **Password change's compare-and-swap also requires `disabledAt = null`** (review LOW #2), so a disable during hashing can't leave a session that re-enabling would revive.
 
 ## Steps (one commit each, with tests)
 
