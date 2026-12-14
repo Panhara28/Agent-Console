@@ -59,12 +59,12 @@ Done in Phase 1b (see `docs/plans/phase-1b.md`):
 
 - [ ] **Sessions per user.** Logging in again doesn't revoke the browser's previous session, and there is no cap on sessions per user (low risk: tokens are server-generated, so there's no session fixation). Add a "my sessions" list with revoke and revoke-all, and revoke the session from the presented cookies on login. (1b security review #9.)
 - [x] Changing your own password requires the current password and revokes all your sessions (the current one is replaced); nobody can change their own role or disable themselves. Done in Phase 1c.
-- [ ] **Next, right after 1c:** a small migration PR adding an index on `User(role, disabledAt)`, so the admin lock doesn't scan and lock the whole table.
-- [ ] **Next priority after that:** forced password change on first login. Add `mustChangePassword` on admin-created users; until it is changed, sessions are limited to `/auth/me`, `/auth/password` and `/auth/logout`. Schema change.
+- [x] Index on `User(role, disabledAt)`, so the admin lock no longer scans and locks the whole table (7,089 record locks before, 5 after, with 7,000 users; `admin-lock-scope.e2e-spec.ts`).
+- [ ] **Next priority:** forced password change on first login. Add `mustChangePassword` on admin-created users; until it is changed, sessions are limited to `/auth/me`, `/auth/password` and `/auth/logout`. Schema change.
 - [ ] Binary collation on `User.email` if the app ever accepts non-ASCII (internationalised) email addresses. Until then emails are ASCII only (`EmailSchema`), and `email-collation.e2e-spec.ts` pins that the collation doesn't merge accepted addresses.
 - [ ] From the 1b post-merge review: a separate minimum IPv6 prefix for `TRUST_PROXY` (LOW #2); a forced-deadlock test that Prisma 7 with the MariaDB adapter maps MySQL errors 1213 and 1205 to `P2034` (INFO #3); folding hex IPv4-mapped addresses in the rate limiter (INFO #4).
 - [ ] Rate limits on admin endpoints, and auditing denied (403) requests, are out of scope for 1c and not yet planned.
-- [ ] **Login racing a disable** (pre-existing, from the 1c security review): login checks `disabledAt` before argon2 and creates the session afterwards, so a disable committed in between leaves a session that re-enabling would revive. Create the session only if the user is still enabled, as password change now does.
+- [x] **Login racing a disable** (from the 1c security review): login now re-checks `disabledAt` under a row lock in the transaction that creates the session.
 
 ## Phase 4 (web)
 

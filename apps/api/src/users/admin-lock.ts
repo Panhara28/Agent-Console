@@ -12,10 +12,13 @@ export interface LockedUser {
 
 /**
  * Locks every active admin row (`FOR UPDATE`) and returns their ids. It must be the first
- * statement of an interactive transaction. Without an index on `role`, InnoDB scans the clustered
- * index and locks rows in primary-key order, so concurrent transactions queue behind each other
- * instead of deadlocking. `FOR UPDATE` is a current read: after waiting, it sees what the other
- * transaction committed. Tagged template with constants only, never an Unsafe variant.
+ * statement of an interactive transaction. It uses the `User(role, disabledAt)` index, so InnoDB
+ * locks only that index range (the active admins' entries plus the gap that ends the range) and
+ * the admins' rows, not the whole table (pinned by test/admin-lock-scope.e2e-spec.ts). Every
+ * caller takes these locks first and in the same order (index order: role, disabledAt, id), so
+ * concurrent admin changes queue behind each other instead of deadlocking. `FOR UPDATE` is a
+ * current read: after waiting, it sees what the other transaction committed. Tagged template
+ * with constants only, never an Unsafe variant.
  */
 export async function lockActiveAdmins(tx: Prisma.TransactionClient): Promise<string[]> {
   const rows = await tx.$queryRaw<{ id: string }[]>`
