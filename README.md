@@ -79,19 +79,21 @@ If MySQL or Redis already run on your machine, set `MYSQL_HOST_PORT` / `REDIS_HO
 | `pnpm --filter api prisma validate`                                      | Checks the Prisma schema                                                                               |
 | `pnpm --filter api prisma migrate dev`                                   | Creates or applies migrations on a **local** database                                                  |
 | `pnpm --filter api db:grants --database … --app-user … --migrate-user …` | Prints the GRANT SQL for the two database users (after `pnpm --filter api build`)                      |
+| `pnpm --filter api admin:create`                                         | Creates the first admin account (see "Sign-in and sessions" below)                                     |
 | `pnpm format`                                                            | Formats the repo with Prettier                                                                         |
 
-Health endpoints: api `GET http://localhost:4000/health`, worker `GET http://localhost:4100/health`.
+Health endpoints: api `GET http://localhost:4000/health` (liveness) and `GET http://localhost:4000/ready` (MySQL and Redis reachable; 503 otherwise), worker `GET http://localhost:4100/health`.
 
 ### API e2e tests locally
 
-The e2e tests write to a real database and refuse any database whose name doesn't end in `_test`.
+The e2e tests write to a real database and refuse any database whose name doesn't end in `_test`. They also need Redis (login rate limits); each test app uses its own Redis key prefix and deletes its keys afterwards.
 
 1. `docker compose -f docker-compose.dev.yml up -d` creates `agent_console_test` on a new volume. On an existing volume, create it once as root: `CREATE DATABASE agent_console_test;`
 2. Use the root user for the test database: the privilege test creates a temporary restricted user, and `migrate dev` needs to create a shadow database.
 
    ```bash
    export DATABASE_URL="mysql://root:change-me@127.0.0.1:3306/agent_console_test"
+   export REDIS_URL="redis://:change-me@127.0.0.1:6379"   # REDIS_PASSWORD from docker-compose.dev.yml
    pnpm --filter api prisma migrate dev     # applies migrations to the test database
    pnpm --filter api test:e2e
    ```
@@ -102,6 +104,25 @@ The e2e tests write to a real database and refuse any database whose name doesn'
 - Every state-changing route has `@Audited(action)` and writes an `AuditLog` row with `AuditService.record`, inside the same transaction as the change.
 - POST, PUT, PATCH and DELETE requests must send `Content-Type: application/json` and an `Origin` listed in `WEB_ORIGIN`.
 - `AuditLog` is append-only: the runtime database user can only INSERT and SELECT on it. See `docs/deploy-notes.md`.
+
+### Sign-in and sessions
+
+- `POST /auth/login` (email and password), `POST /auth/refresh`, `POST /auth/logout` (all with a JSON body, `{}` for refresh and logout) and `GET /auth/me`. `GET /audit-logs` is admin-only.
+- Sessions use two opaque tokens in `__Host-` cookies (HttpOnly, Secure, SameSite=Strict, Path=/): an access token for 15 minutes and a refresh token that rotates on every refresh. A session ends 7 days after login, whatever happens. Only SHA-256 hashes of tokens are stored.
+- Presenting a refresh token that was already exchanged revokes the whole session (`auth.refresh_reuse_detected` in the audit log). The web app must refresh one request at a time across tabs (Phase 4).
+- Passwords are hashed with argon2id (19 MiB, 2 iterations). Login is limited to 5 attempts per account and 20 per IP address per 15 minutes; see `docs/deploy-notes.md` for the lockout trade-off.
+- Create the first admin with the CLI. It reads `DATABASE_URL`, `ADMIN_EMAIL` and `ADMIN_PASSWORD` (12 to 128 characters; there is no default) and prints only the new user's id:
+
+  ```bash
+  pnpm --filter api build
+  read -rs ADMIN_PASSWORD && export ADMIN_PASSWORD   # typed, not echoed or saved in shell history
+  ADMIN_EMAIL=you@example.com pnpm --filter api admin:create
+  unset ADMIN_PASSWORD
+  ```
+
+### Logging rule
+
+Never log request or response objects, headers or cookies: the refresh cookie is sent with every API request. ESLint enforces this in `apps/api/src`, and `apps/api/test/log-hygiene.e2e-spec.ts` sends recognisable values through every kind of request and fails if any of them shows up in logs or responses. Don't add request-logging middleware without a reviewed redaction list.
 
 ### Dependency policy
 
