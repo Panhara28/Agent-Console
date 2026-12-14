@@ -12,7 +12,8 @@
     "test": "jest",
     "test:e2e": "prisma generate && jest --config test/jest-e2e.config.js --runInBand",
     "generate": "prisma generate",
-    "db:grants": "node dist/cli/db-grants.js"
+    "db:grants": "node dist/cli/db-grants.js",
+    "admin:create": "node dist/cli/create-admin.js"
   },
   "dependencies": {
     "@agent-console/shared": "workspace:*",
