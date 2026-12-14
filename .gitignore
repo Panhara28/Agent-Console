@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+secrets/
+.claude/logs/
+.claude/settings.local.json
+node_modules/
+.turbo/
+.next/
+dist/
