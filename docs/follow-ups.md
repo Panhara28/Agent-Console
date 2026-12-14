@@ -10,7 +10,7 @@ Open items found during Phase 0 that are outside its scope. Move each one to a G
 - [ ] **`migrate` on a read-only filesystem.** The `migrate` service runs `npx prisma migrate deploy` with `read_only: true`. `npx` may try to write to its cache, and the api runtime image must include the Prisma CLI and `prisma.config.ts`. Call `node_modules/.bin/prisma migrate deploy` directly and make sure the Dockerfile ships what it needs.
 - [ ] **`/ready` endpoint.** The api healthcheck calls `GET /ready`, which doesn't exist yet (Phase 0 only has `/health`). Add `/ready` (checks MySQL and Redis) before the first deploy.
 - [ ] **`OWNER/REPO` placeholder.** Replace it in the image names in `deploy/docker-compose.yml`.
-- [ ] **Apply `docs/deploy-yml.patch`** (`git apply docs/deploy-yml.patch`). It pins the `deploy.yml` actions to commit SHAs, moves every expression out of `run:` blocks into `env:` (fixes semgrep `run-shell-injection`, rated MEDIUM by the Phase 0 security review), and passes `TRIVY_USERNAME` / `TRIVY_PASSWORD` into the trivy container with `-e`, so the scan can actually log in to GHCR. Until it is applied, the semgrep step in the Security workflow fails on `deploy.yml`.
+- [x] **Harden `deploy.yml`:** actions pinned to commit SHAs, expressions moved out of `run:` blocks into `env:`, and `TRIVY_USERNAME` / `TRIVY_PASSWORD` passed into the trivy container (applied by a human in `2c5cc54`).
 - [ ] **Pin the MySQL and Redis images by digest** (existing TODOs), in both `deploy/docker-compose.yml` and `docker-compose.dev.yml`.
 - [ ] **Dockerfiles** for api and worker (multi-stage, pinned base, non-root, `HEALTHCHECK`, SBOM and provenance), as agreed in the Phase 0 plan.
 
@@ -24,12 +24,8 @@ Open items found during Phase 0 that are outside its scope. Move each one to a G
 The agent's permission rules don't let it edit the env example file, so a human makes these changes:
 
 - [x] Add `MYSQL_HOST_PORT=3306` and `REDIS_HOST_PORT=6379` (used by `docker-compose.dev.yml`).
-- [ ] Replace the `ANTHROPIC_API_KEY` line with `CLAUDE_CODE_OAUTH_TOKEN=change-me` (worker only, created with `claude setup-token`; never the web app or api).
+- [x] Replace the `ANTHROPIC_API_KEY` line with `CLAUDE_CODE_OAUTH_TOKEN=change-me` (worker only, created with `claude setup-token`; never the web app or api).
 
 ## Repository setup
 
 - [x] Create the GitHub repo and remote, add the `CLAUDE_CODE_OAUTH_TOKEN` secret, and turn on branch protection for `main`.
-
-## Agent kit
-
-- [ ] `.claude/agents/developer.md` and `.claude/agents/security-reviewer.md` still describe an Agent SDK worker that receives "the Anthropic key". Update them to the `AgentRunner` / `claude -p` design in BUILD_PROMPT.md, so the security reviewer checks for `--dangerously-skip-permissions`, a missing `--allowedTools` list, and treats `CLAUDE_CODE_OAUTH_TOKEN` as the only allowed model credential in the sandbox.
