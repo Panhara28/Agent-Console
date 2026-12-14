@@ -1,4 +1,5 @@
 import type { INestApplication } from "@nestjs/common";
+import { randomUUID } from "node:crypto";
 import type request from "supertest";
 import { lockActiveAdmins } from "../src/users/admin-lock";
 import { PrismaService } from "../src/prisma/prisma.service";
@@ -141,6 +142,45 @@ describe("concurrent admin changes keep one active admin (e2e)", () => {
       expect(
         await prisma.auditLog.count({ where: { action: "user.disabled", targetId: a.userId } }),
       ).toBe(0);
+    });
+
+    it("a create waits for the lock, then gets 403 when its admin was demoted meanwhile", async () => {
+      const [a] = await twoAdmins();
+      const email = `${randomUUID()}@example.test`;
+      const { release, done } = await holdLock(async (tx) => {
+        await tx.user.update({ where: { id: a.userId }, data: { role: "viewer" } });
+      });
+      const response = postJson(
+        app,
+        "/users",
+        { email, role: "admin", password: `pw-${randomUUID()}` },
+        a.cookie,
+      );
+      const statusOf = await waitsWhileHeld(response);
+      release();
+      await done;
+      expect((await response).status).toBe(403);
+      expect(statusOf()).toBe(403);
+      expect(await prisma.user.count({ where: { email } })).toBe(0);
+    });
+
+    it("an enable waits for the lock, then gets 403 when its admin was disabled meanwhile", async () => {
+      const [a] = await twoAdmins();
+      const target = await signedInUser(prisma, "viewer", { disabled: true });
+      const { release, done } = await holdLock(async (tx) => {
+        await tx.user.update({ where: { id: a.userId }, data: { disabledAt: new Date() } });
+      });
+      const response = postJson(app, `/users/${target.userId}/enable`, {}, a.cookie);
+      const statusOf = await waitsWhileHeld(response);
+      release();
+      await done;
+      expect((await response).status).toBe(403);
+      expect(statusOf()).toBe(403);
+      const row = await prisma.user.findUniqueOrThrow({
+        where: { id: target.userId },
+        select: { disabledAt: true },
+      });
+      expect(row.disabledAt).not.toBeNull();
     });
 
     it("a role change waits for the lock, then succeeds when nothing changed", async () => {

@@ -70,7 +70,7 @@ export async function lockForAdminChange(
 }
 
 /**
- * For admin actions that don't remove an admin (create user, enable): re-checks, inside the
+ * For creating a user: re-checks, inside the
  * transaction, that the actor is still an active admin. The access guard read the role before
  * the request's argon2 work, so an admin demoted or disabled in the meantime could otherwise
  * still commit. `FOR SHARE` conflicts with the `FOR UPDATE` taken by demote and disable, so the

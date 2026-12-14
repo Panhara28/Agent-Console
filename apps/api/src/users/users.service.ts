@@ -19,7 +19,12 @@ import type { ClientInfo } from "../common/http";
 import { retryOnWriteConflict } from "../common/write-conflict";
 import { Prisma } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
-import { assertActorIsActiveAdmin, isActiveAdmin, lockForAdminChange } from "./admin-lock";
+import {
+  assertActorIsActiveAdmin,
+  isActiveAdmin,
+  lockActiveAdmins,
+  lockForAdminChange,
+} from "./admin-lock";
 
 export const EMAIL_EXISTS_MESSAGE = "A user with this email already exists";
 
@@ -217,16 +222,18 @@ export class UsersService {
   }
 
   /**
-   * Re-enables an account. It doesn't take the admin lock (it can't remove an admin), but it
-   * re-checks the actor under a shared lock (assertActorIsActiveAdmin). It never
-   * restores revoked sessions: the user has to log in again. Already enabled is a 200 with no
-   * audit row.
+   * Re-enables an account. It can't remove an admin, but it still takes the active-admin lock
+   * first, in the same order as disable and role change (all User rows in primary-key order), to
+   * re-check that the actor is still an active admin without risking a lock-order deadlock
+   * against those. It never restores revoked sessions: the user has to log in again. Already
+   * enabled is a 200 with no audit row.
    */
   async enable(id: string, actorId: string, client: ClientInfo): Promise<UserSummary> {
     return retryOnWriteConflict(() =>
       this.prisma.$transaction(async (tx) => {
         // The actor may have been demoted or disabled after the access guard ran.
-        await assertActorIsActiveAdmin(tx, actorId);
+        const admins = await lockActiveAdmins(tx);
+        if (!admins.includes(actorId)) throw new ForbiddenException();
         const changed = await tx.user.updateMany({
           where: { id, disabledAt: { not: null } },
           data: { disabledAt: null },
