@@ -17,6 +17,7 @@ import {
   type CreateUserRequest,
   CreateUserRequestSchema,
   type UserListQuery,
+  EmptyBodySchema,
   UserIdParamSchema,
   UserListQuerySchema,
   type UserPage,
@@ -58,6 +59,30 @@ export class UsersController {
     @Req() req: HttpRequest,
   ): Promise<UserSummary> {
     return this.users.changeRole(id, body.role, requireAuth(req).userId, clientInfo(req));
+  }
+
+  @Roles("admin")
+  @Audited("user.disabled")
+  @Post(":id/disable")
+  @HttpCode(HttpStatus.OK)
+  disable(
+    @Param("id", new ZodValidationPipe(UserIdParamSchema)) id: string,
+    @Body(new ZodValidationPipe(EmptyBodySchema)) _body: Record<string, never>,
+    @Req() req: HttpRequest,
+  ): Promise<UserSummary> {
+    return this.users.disable(id, requireAuth(req).userId, clientInfo(req));
+  }
+
+  @Roles("admin")
+  @Audited("user.enabled")
+  @Post(":id/enable")
+  @HttpCode(HttpStatus.OK)
+  enable(
+    @Param("id", new ZodValidationPipe(UserIdParamSchema)) id: string,
+    @Body(new ZodValidationPipe(EmptyBodySchema)) _body: Record<string, never>,
+    @Req() req: HttpRequest,
+  ): Promise<UserSummary> {
+    return this.users.enable(id, requireAuth(req).userId, clientInfo(req));
   }
 }
 

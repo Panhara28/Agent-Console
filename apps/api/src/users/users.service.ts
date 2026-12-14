@@ -1,4 +1,9 @@
-import { ConflictException, ForbiddenException, Injectable } from "@nestjs/common";
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
 import type {
   CreateUserRequest,
   Role,
@@ -8,6 +13,7 @@ import type {
 } from "@agent-console/shared";
 import { UserPageSchema } from "@agent-console/shared";
 import { AuditService } from "../audit/audit.service";
+import { revokeUserSessions } from "../auth/sessions";
 import { PasswordService } from "../auth/password.service";
 import type { ClientInfo } from "../common/http";
 import { retryOnWriteConflict } from "../common/write-conflict";
@@ -162,5 +168,75 @@ export class UsersService {
         return toUserSummary(updated);
       }),
     );
+  }
+
+  /**
+   * Disables an account and revokes all its sessions in the same transaction, so old cookies and
+   * refresh tokens stop working at once and enabling later doesn't bring them back. Nobody can
+   * disable themselves (403). Runs under the active-admin lock (409 for the last active admin).
+   * Already disabled is a 200 with no audit row.
+   */
+  async disable(
+    id: string,
+    actorId: string,
+    client: ClientInfo,
+    now = new Date(),
+  ): Promise<UserSummary> {
+    if (id === actorId) throw new ForbiddenException("You can't disable your own account");
+    return retryOnWriteConflict(() =>
+      this.prisma.$transaction(async (tx) => {
+        const target = await lockForAdminChange(tx, actorId, id, isActiveAdmin);
+        if (target.disabledAt !== null) {
+          return toUserSummary(
+            await tx.user.findUniqueOrThrow({ where: { id }, select: USER_SUMMARY_SELECT }),
+          );
+        }
+        const updated = await tx.user.update({
+          where: { id },
+          data: { disabledAt: now },
+          select: USER_SUMMARY_SELECT,
+        });
+        const sessionsRevoked = await revokeUserSessions(tx, id, "user_disabled", now);
+        await this.audit.record(
+          {
+            actor: { type: "user", id: actorId },
+            action: "user.disabled",
+            target: { type: "user", id },
+            metadata: { sessionsRevoked },
+            ...client,
+          },
+          tx,
+        );
+        return toUserSummary(updated);
+      }),
+    );
+  }
+
+  /**
+   * Re-enables an account. It doesn't take the admin lock (it can't remove an admin) and never
+   * restores revoked sessions: the user has to log in again. Already enabled is a 200 with no
+   * audit row.
+   */
+  async enable(id: string, actorId: string, client: ClientInfo): Promise<UserSummary> {
+    return this.prisma.$transaction(async (tx) => {
+      const changed = await tx.user.updateMany({
+        where: { id, disabledAt: { not: null } },
+        data: { disabledAt: null },
+      });
+      const user = await tx.user.findUnique({ where: { id }, select: USER_SUMMARY_SELECT });
+      if (!user) throw new NotFoundException("User not found");
+      if (changed.count > 0) {
+        await this.audit.record(
+          {
+            actor: { type: "user", id: actorId },
+            action: "user.enabled",
+            target: { type: "user", id },
+            ...client,
+          },
+          tx,
+        );
+      }
+      return toUserSummary(user);
+    });
   }
 }
