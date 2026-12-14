@@ -1,5 +1,5 @@
 import { Injectable } from "@nestjs/common";
-import type { LoginRequest, MeResponse } from "@agent-console/shared";
+import type { ChangePasswordRequest, LoginRequest, MeResponse } from "@agent-console/shared";
 import { AuditService } from "../audit/audit.service";
 import type { ClientInfo } from "../common/http";
 import { retryOnWriteConflict } from "../common/write-conflict";
@@ -10,7 +10,7 @@ import { ACCESS_TTL_MS, REFRESH_TTL_MS } from "./auth.constants";
 import type { IssuedTokens } from "./cookies";
 import { LoginRateLimiter, type RateLimitResult } from "./login-rate-limiter.service";
 import { PasswordService } from "./password.service";
-import { createSession } from "./sessions";
+import { createSession, revokeUserSessions } from "./sessions";
 
 export type RefreshOutcome =
   | { kind: "ok"; tokens: IssuedTokens }
@@ -23,6 +23,16 @@ export type LoginOutcome =
   | { kind: "ok"; user: MeResponse; tokens: IssuedTokens }
   | { kind: "invalid" }
   | { kind: "rate_limited"; retryAfterSeconds: number };
+
+export type ChangePasswordOutcome =
+  | { kind: "ok"; tokens: IssuedTokens }
+  /** The current password was wrong. */
+  | { kind: "bad_password" }
+  | { kind: "rate_limited"; retryAfterSeconds: number }
+  /** The password changed between the check and the update (a concurrent change won). */
+  | { kind: "conflict" }
+  /** The account no longer exists or was disabled. */
+  | { kind: "invalid" };
 
 @Injectable()
 export class AuthService {
@@ -270,6 +280,84 @@ export class AuthService {
         tx,
       );
     });
+  }
+
+  /**
+   * Changes the signed-in user's own password. Every attempt is counted first (5 per user per 15
+   * minutes), so an over-the-limit request does no argon2 work. A wrong current password is
+   * audited and refused. On success, one transaction replaces the hash (only if it is still the
+   * hash that was verified), revokes all the user's sessions including the current one, creates a
+   * new session and writes the audit row. The caller sets the new cookies.
+   *
+   * Throws RateLimiterUnavailableError when Redis is down (the controller answers 503).
+   */
+  async changePassword(
+    userId: string,
+    input: ChangePasswordRequest,
+    client: ClientInfo,
+    now = new Date(),
+  ): Promise<ChangePasswordOutcome> {
+    const actor = { type: "user", id: userId } as const;
+    const target = { type: "user", id: userId } as const;
+
+    const hit = await this.limiter.hitPasswordChange(userId);
+    if (!hit.allowed) {
+      // Audited once per window, so repeated attempts can't flood the audit log.
+      if (hit.firstOverLimit) {
+        await this.audit.record({
+          actor,
+          action: "user.password_change_failed",
+          target,
+          metadata: { reason: "rate_limited" },
+          ...client,
+        });
+      }
+      return { kind: "rate_limited", retryAfterSeconds: hit.retryAfterSeconds };
+    }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, passwordHash: true, disabledAt: true },
+    });
+    if (!user || user.disabledAt !== null) return { kind: "invalid" };
+
+    if (!(await this.passwords.verify(user.passwordHash, input.currentPassword))) {
+      await this.audit.record({
+        actor,
+        action: "user.password_change_failed",
+        target,
+        metadata: { reason: "bad_password" },
+        ...client,
+      });
+      return { kind: "bad_password" };
+    }
+
+    // Hash outside the transaction: argon2 takes tens of milliseconds.
+    const newHash = await this.passwords.hash(input.newPassword);
+    const tokens = await this.prisma.$transaction(async (tx) => {
+      const changed = await tx.user.updateMany({
+        where: { id: userId, passwordHash: user.passwordHash },
+        data: { passwordHash: newHash },
+      });
+      if (changed.count === 0) return null;
+      const sessionsRevoked = await revokeUserSessions(tx, userId, "password_change", now);
+      const issued = await createSession(tx, userId, client, now);
+      await this.audit.record(
+        {
+          actor,
+          action: "user.password_changed",
+          target,
+          metadata: { sessionsRevoked },
+          ...client,
+        },
+        tx,
+      );
+      return issued.tokens;
+    });
+    if (!tokens) return { kind: "conflict" };
+
+    await this.limiter.resetPasswordChange(userId);
+    return { kind: "ok", tokens };
   }
 
   private async rateLimited(
