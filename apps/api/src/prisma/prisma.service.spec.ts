@@ -9,6 +9,22 @@ describe("toMariaDbUrl", () => {
     expect(url.searchParams.get("allowPublicKeyRetrieval")).toBe("true");
   });
 
+  it.each(["localhost", "127.0.0.1", "[::1]", "mysql", "agent-console-mysql"])(
+    "allows key retrieval for local host %p",
+    (host) => {
+      const url = new URL(toMariaDbUrl(`mysql://app:pw@${host}:3306/x`));
+      expect(url.searchParams.get("allowPublicKeyRetrieval")).toBe("true");
+    },
+  );
+
+  it.each(["db.example.com", "10.0.0.5", "203.0.113.9"])(
+    "doesn't allow key retrieval for remote host %p (TLS required)",
+    (host) => {
+      const url = new URL(toMariaDbUrl(`mysql://app:pw@${host}:3306/x`));
+      expect(url.searchParams.has("allowPublicKeyRetrieval")).toBe(false);
+    },
+  );
+
   it("keeps an explicit allowPublicKeyRetrieval setting", () => {
     const url = new URL(toMariaDbUrl("mysql://app:pw@db:3306/x?allowPublicKeyRetrieval=false"));
     expect(url.searchParams.get("allowPublicKeyRetrieval")).toBe("false");

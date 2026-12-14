@@ -36,7 +36,13 @@ As the app user, this must fail with "command denied":
 UPDATE AuditLog SET action = action LIMIT 1;
 ```
 
+Also run `SHOW GRANTS FOR 'app'@'%';` and check that it lists no roles: `REVOKE ALL PRIVILEGES` doesn't remove MySQL 8 roles granted to the account. The generated SQL runs `SET DEFAULT ROLE NONE`, but revoke any leftover role explicitly.
+
 The API e2e suite checks the same thing automatically (`apps/api/test/db-privileges.e2e-spec.ts`).
+
+### TLS
+
+The API allows fetching MySQL's RSA public key over a non-TLS connection only for loopback hosts and single-label hosts such as the Compose service name `mysql` on the private Docker network. For any other database host, add TLS (`?ssl=true` in the URL); otherwise the connection fails.
 
 ### Changes needed in deploy files (human-owned)
 

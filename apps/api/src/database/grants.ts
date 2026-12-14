@@ -35,7 +35,12 @@ function account({ user, host }: GrantTarget): string {
 export function appUserGrantStatements(target: GrantTarget): string[] {
   assertIdentifier("database", target.database);
   const who = account(target);
-  const statements = [`REVOKE ALL PRIVILEGES, GRANT OPTION FROM ${who};`];
+  // REVOKE ALL doesn't remove MySQL 8 roles granted to the account; SET DEFAULT ROLE NONE
+  // stops them from being active at login. Check `SHOW GRANTS` for leftover roles too.
+  const statements = [
+    `REVOKE ALL PRIVILEGES, GRANT OPTION FROM ${who};`,
+    `SET DEFAULT ROLE NONE TO ${who};`,
+  ];
   for (const table of Object.values(Prisma.ModelName)) {
     const privileges = APPEND_ONLY_TABLES.has(table)
       ? "SELECT, INSERT"

@@ -24,4 +24,26 @@ export default tseslint.config(
       "@typescript-eslint/no-extraneous-class": ["error", { allowWithDecorator: true }],
     },
   },
+  {
+    // CLAUDE.md: no unsafe raw SQL in application code. Tests may build account-management
+    // statements (CREATE USER, GRANT) whose identifiers can't be bound as parameters.
+    files: ["src/**/*.ts"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "MemberExpression[property.name=/^\\$(query|execute)RawUnsafe$/]",
+          message: "Unsafe raw SQL is not allowed; use $queryRaw/$executeRaw tagged templates.",
+        },
+      ],
+      "no-restricted-properties": [
+        "error",
+        {
+          object: "Prisma",
+          property: "raw",
+          message: "Prisma.raw builds unsafe SQL; use tagged templates.",
+        },
+      ],
+    },
+  },
 );

@@ -1,4 +1,6 @@
-import { Controller, Get, Module, Post } from "@nestjs/common";
+import { All, Body, Controller, Get, Module, Param, Post, Query } from "@nestjs/common";
+import { z } from "zod";
+import { ZodValidationPipe } from "../common/zod-validation.pipe";
 import { DiscoveryModule, DiscoveryService, MetadataScanner, Reflector } from "@nestjs/core";
 import { Test } from "@nestjs/testing";
 import { AppModule } from "../app.module";
@@ -50,12 +52,52 @@ describe("route access conventions", () => {
         return "x";
       }
     }
-    @Module({ controllers: [BadController] })
+    @Public()
+    @Controller("open")
+    class OpenController {
+      @Audited("auth.logout")
+      @Post()
+      change(): string {
+        return "x";
+      }
+    }
+
+    const Id = z.string().uuid();
+    @Controller("inputs")
+    class InputsController {
+      @Roles("admin")
+      @All("any")
+      anyMethod(): string {
+        return "x";
+      }
+
+      @Roles("admin")
+      @Audited("auth.logout")
+      @Post(":id")
+      raw(@Param("id") id: string, @Body() body: unknown, @Query("q") q: string): string {
+        return `${id}${String(body)}${q}`;
+      }
+
+      @Roles("admin")
+      @Get(":id")
+      validated(@Param("id", new ZodValidationPipe(Id)) id: string): string {
+        return id;
+      }
+    }
+
+    @Module({ controllers: [BadController, OpenController, InputsController] })
     class BadModule {}
 
-    expect(await violationsFor([BadModule])).toEqual([
-      "BadController.noRule: no access rule",
-      "BadController.notAudited: state-changing route without @Audited",
-    ]);
+    expect((await violationsFor([BadModule])).sort()).toEqual(
+      [
+        "BadController.noRule: no access rule",
+        "BadController.notAudited: state-changing route without @Audited",
+        "OpenController.change: state-changing route under a class-level @Public()",
+        "InputsController.anyMethod: state-changing route without @Audited",
+        "InputsController.raw: @Param argument 0 without ZodValidationPipe",
+        "InputsController.raw: @Body argument 1 without ZodValidationPipe",
+        "InputsController.raw: @Query argument 2 without ZodValidationPipe",
+      ].sort(),
+    );
   });
 });

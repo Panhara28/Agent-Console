@@ -11,6 +11,8 @@ export class EnvValidationError extends Error {
 const NAMED_PROXY_RANGES = new Set(["loopback", "linklocal", "uniquelocal"]);
 // IPv4/IPv6 address, optionally with a CIDR suffix. Deliberately loose: Express validates the rest.
 const IP_OR_CIDR = /^[0-9a-fA-F:.]+(\/\d{1,3})?$/;
+const MIN_PREFIX = 8;
+const MAX_PROXY_HOPS = 3;
 
 /**
  * Express "trust proxy": false (default), a hop count, or a comma-separated list of proxy
@@ -23,18 +25,25 @@ const trustProxySchema = z
   .default("false")
   .transform((value, ctx): false | number | string[] => {
     if (value === "false" || value === "") return false;
-    if (/^\d+$/.test(value)) return Number(value);
-    const entries = value.split(",").map((e) => e.trim());
-    const valid = entries.every((e) => NAMED_PROXY_RANGES.has(e) || IP_OR_CIDR.test(e));
-    if (value === "true" || !valid) {
+    const fail = () => {
       ctx.addIssue({
         code: "custom",
-        message:
-          "must be false, a hop count, or a comma-separated list of proxy IPs/CIDRs (true is not allowed)",
+        message: `must be false, a hop count from 1 to ${MAX_PROXY_HOPS}, or a comma-separated list of proxy IPs/CIDRs (no true, no /0 to /7 ranges)`,
       });
       return z.NEVER;
+    };
+    if (/^\d+$/.test(value)) {
+      const hops = Number(value);
+      return hops >= 1 && hops <= MAX_PROXY_HOPS ? hops : fail();
     }
-    return entries;
+    const entries = value.split(",").map((e) => e.trim());
+    const valid = entries.every((e) => {
+      if (NAMED_PROXY_RANGES.has(e)) return true;
+      const match = IP_OR_CIDR.exec(e);
+      // A very short prefix (0.0.0.0/0, ::/0, 10.0.0.0/4...) trusts practically everyone.
+      return match !== null && (match[1] === undefined || Number(match[1].slice(1)) >= MIN_PREFIX);
+    });
+    return value === "true" || !valid ? fail() : entries;
   });
 
 const webOriginSchema = z

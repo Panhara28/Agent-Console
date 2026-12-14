@@ -77,7 +77,17 @@ describe("loadEnv", () => {
       expect(loadEnv({ ...valid, TRUST_PROXY: value }).TRUST_PROXY).toEqual(expected);
     });
 
-    it.each(["true", "everyone", "10.0.0.1; rm -rf /"])("rejects %p", (value) => {
+    it.each([
+      "true",
+      "everyone",
+      "10.0.0.1; rm -rf /",
+      "0.0.0.0/0",
+      "::/0",
+      "10.0.0.0/4",
+      "0",
+      "4",
+      "100",
+    ])("rejects %p", (value) => {
       expect(issuesOf({ ...valid, TRUST_PROXY: value }).join()).toContain("TRUST_PROXY");
     });
   });

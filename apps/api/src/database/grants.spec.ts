@@ -7,6 +7,7 @@ describe("appUserGrantStatements", () => {
 
   it("revokes everything first so database-level grants can't override table grants", () => {
     expect(sql[0]).toBe("REVOKE ALL PRIVILEGES, GRANT OPTION FROM 'app'@'%';");
+    expect(sql[1]).toBe("SET DEFAULT ROLE NONE TO 'app'@'%';");
   });
 
   it("gives AuditLog only SELECT and INSERT", () => {

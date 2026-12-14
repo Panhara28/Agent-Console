@@ -45,3 +45,9 @@ Infrastructure:
 - [ ] Create the `migrator` and `app` database users and apply the grants (`docs/deploy-notes.md`). Re-run the app grants after every migration that adds a table.
 - [ ] `deploy/docker-compose.yml`: pass `MIGRATE_DATABASE_URL` to the `migrate` service only, and the app user's `DATABASE_URL` to `api`.
 - [ ] Set `TRUST_PROXY` and `WEB_ORIGIN` (https, `console.` domain) on the VPS.
+
+## Phase 1b requirements (from the 1a security review)
+
+- [ ] Every email write and lookup goes through `normalizeEmail` / the shared schemas. `User.email` uses a case- and accent-insensitive collation, so a path that skips normalisation could match the same row through a different rate-limit bucket.
+- [ ] Refresh rotation is atomic: `updateMany({ where: { id, rotatedAt: null } })` inside a transaction, with `count === 0` treated as reuse (revoke the session and audit it). Also check `session.revokedAt` and `session.expiresAt`, and cap the refresh token's `expiresAt` at the session's.
+- [ ] The `__Host-` refresh cookie is sent on every API request (`Path=/`), so never log request headers, cookies or request objects.
