@@ -11,6 +11,7 @@ import { findRouteRuleViolations } from "./route-rules";
 const config = loadEnv({
   DATABASE_URL: "mysql://u:p@127.0.0.1:1/none",
   WEB_ORIGIN: "http://localhost:3000",
+  REDIS_URL: "redis://127.0.0.1:1",
 });
 
 async function violationsFor(extra: Parameters<typeof AppModule.forRoot>[1] = []) {

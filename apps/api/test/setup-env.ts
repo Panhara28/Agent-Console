@@ -12,6 +12,10 @@ if (!databaseName.endsWith("_test")) {
   );
 }
 
+if (!process.env.REDIS_URL) {
+  throw new Error("e2e tests need REDIS_URL (see README: local API e2e)");
+}
+
 // CI doesn't set WEB_ORIGIN; the e2e tests send this origin.
 process.env.WEB_ORIGIN ??= "http://localhost:3000";
 process.env.NODE_ENV ??= "test";

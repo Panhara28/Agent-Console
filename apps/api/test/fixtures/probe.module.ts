@@ -15,6 +15,13 @@ class ProbeController {
     return { ok: true };
   }
 
+  /** Throws a plain Error, which Nest logs and answers with 500. Used by the log-hygiene test. */
+  @Public()
+  @Get("boom")
+  boom(): never {
+    throw new Error("probe failure");
+  }
+
   @Authenticated()
   @Get("signed-in")
   signedIn(@Req() request: HttpRequest): { role: string | undefined } {

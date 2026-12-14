@@ -26,3 +26,29 @@ export function headerValue(request: HttpRequest, name: string): string | undefi
   const value = request.headers[name.toLowerCase()];
   return Array.isArray(value) ? value[0] : value;
 }
+
+/** Cookie options the api sets. Always the full __Host- set; see src/auth/cookies.ts. */
+export interface HttpCookieOptions {
+  httpOnly: true;
+  secure: true;
+  sameSite: "strict";
+  path: "/";
+  /** Milliseconds; Express writes Max-Age in seconds. 0 deletes the cookie. */
+  maxAge: number;
+}
+
+/** The parts of the Express response the controllers use (with @Res({ passthrough: true })). */
+export interface HttpResponse {
+  cookie(name: string, value: string, options: HttpCookieOptions): unknown;
+  setHeader(name: string, value: string): unknown;
+}
+
+/** Client details recorded with sessions and audit rows. */
+export interface ClientInfo {
+  ip?: string;
+  userAgent?: string;
+}
+
+export function clientInfo(request: HttpRequest): ClientInfo {
+  return { ip: request.ip, userAgent: headerValue(request, "user-agent")?.slice(0, 512) };
+}

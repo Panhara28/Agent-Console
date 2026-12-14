@@ -3,6 +3,7 @@ import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import cookieParser from "cookie-parser";
 import { AppModule } from "./app.module";
+import { bodyParserErrorHandler } from "./common/body-parser-errors";
 import type { AppConfig } from "./config/env";
 
 /** Largest accepted JSON body. Larger requests get 413 before any handler runs. */
@@ -18,6 +19,8 @@ export function configureApp(app: INestApplication, config: AppConfig): INestApp
   express.disable("x-powered-by");
   express.set("trust proxy", config.TRUST_PROXY);
   express.useBodyParser("json", { limit: JSON_BODY_LIMIT });
+  // Must come straight after the body parser: hides parse error messages, which quote the body.
+  express.use(bodyParserErrorHandler);
   express.use(cookieParser());
   app.enableCors({
     origin: config.WEB_ORIGIN,

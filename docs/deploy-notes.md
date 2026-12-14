@@ -52,6 +52,32 @@ The API allows fetching MySQL's RSA public key over a non-TLS connection only fo
 
 Set `TRUST_PROXY` to the address or CIDR of the reverse proxy in front of the API, as the API sees it. With Docker port publishing that is usually the bridge gateway (for example `172.18.0.1`), not `loopback`. If this is wrong, rate limits and audit-log IPs see either one IP for everyone or a spoofable `X-Forwarded-For`. `true` is refused at startup.
 
+## Redis
+
+The API needs `REDIS_URL` to start, for the login rate limits (and later BullMQ). In production the URL must include a password (the API refuses to start without one); use `rediss://` if Redis isn't on the private Docker network. If Redis is unreachable, login answers 503 rather than skipping the rate limit, and `GET /ready` reports `unavailable`. `/ready` reuses its result for one second, and should still be reachable only from inside the network (the reverse proxy doesn't need to expose it).
+
+## First admin account
+
+After the first `migrate` run, create the first admin from a one-off `api` container (or any machine that reaches the database as the app user):
+
+```bash
+read -rs ADMIN_PASSWORD && export ADMIN_PASSWORD
+ADMIN_EMAIL=admin@example.com node dist/cli/create-admin.js
+unset ADMIN_PASSWORD
+```
+
+It refuses an email that's already used and prints only the new user's id. It creates an admin whenever the email is free, not only the first one, so treat access to the database credentials (which this needs) as admin access. Don't put `ADMIN_PASSWORD` in an env file or compose file.
+
+## Login rate limits and account lockout
+
+Login allows 5 attempts per account (counted on the stored, normalised email) and 20 per client IP in a fixed 15-minute window. Every attempt counts, successful or not, and a successful login then resets the account's counter.
+
+**Known trade-off:** anyone who knows an account's email can lock it out of password login for up to 15 minutes by making 5 failed attempts, and can repeat this every window. The window is fixed (extra attempts don't extend it), the account and its existing sessions are unaffected, and each lockout is recorded once as `auth.login_rate_limited`. If this is abused, look for the source IPs in the audit log and block them at the reverse proxy. A per-account CAPTCHA or lockout bypass for known devices would be a later change.
+
+The per-IP limit depends on `TRUST_PROXY` being right (see "Proxy and client IP" above): behind a misconfigured proxy, every user shares one IP bucket. IPv6 clients are counted per /64 network, and IPv4-mapped IPv6 addresses as their IPv4 address.
+
+Redis keys for the per-account counters hold an unsalted SHA-256 of the email. That keeps addresses out of a casual look at Redis, but it isn't secret: anyone who can read Redis can test guessed addresses. Keep Redis on the private network with a password.
+
 ## Web and API domains
 
 The web app and API must share a parent domain (for example `console.example.com` and `api.example.com`), because the session cookies are `SameSite=Strict`. Set `WEB_ORIGIN=https://console.example.com` on the API; the API refuses non-https origins in production.

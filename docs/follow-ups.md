@@ -8,11 +8,12 @@ Open items found during Phase 0 that are outside its scope. Move each one to a G
 
 - [ ] **Separate env files for MySQL and the apps.** `deploy/docker-compose.yml` passes the same env file to `mysql` and to `api` / `worker`, so the app containers can read `MYSQL_ROOT_PASSWORD`. Give MySQL its own env file and give the apps only what they need. The worker must also not receive database or JWT secrets (BUILD_PROMPT section 5.3). Rated HIGH once the worker runs agents: must be fixed before Phase 3 ships.
 - [ ] **`migrate` on a read-only filesystem.** The `migrate` service runs `npx prisma migrate deploy` with `read_only: true`. `npx` may try to write to its cache, and the api runtime image must include the Prisma CLI and `prisma.config.ts`. Call `node_modules/.bin/prisma migrate deploy` directly and make sure the Dockerfile ships what it needs.
-- [ ] **`/ready` endpoint.** The api healthcheck calls `GET /ready`, which doesn't exist yet (Phase 0 only has `/health`). Add `/ready` (checks MySQL and Redis) before the first deploy.
+- [x] **`/ready` endpoint.** Added in Phase 1b: `GET /ready` checks MySQL and Redis (2 s timeout each) and answers 200 or 503 without details.
 - [ ] **`OWNER/REPO` placeholder.** Replace it in the image names in `deploy/docker-compose.yml`.
 - [x] **Harden `deploy.yml`:** actions pinned to commit SHAs, expressions moved out of `run:` blocks into `env:`, and `TRIVY_USERNAME` / `TRIVY_PASSWORD` passed into the trivy container (applied by a human in `2c5cc54`).
 - [ ] **Pin the MySQL and Redis images by digest** (existing TODOs), in both `deploy/docker-compose.yml` and `docker-compose.dev.yml`.
 - [ ] **Dockerfiles** for api and worker (multi-stage, pinned base, non-root, `HEALTHCHECK`, SBOM and provenance), as agreed in the Phase 0 plan.
+- [ ] **argon2 native binary in the api image.** `argon2` ships prebuilt binaries for common platforms and compiles from source otherwise (it did on macOS x64). Check that the api image's base (glibc or musl/Alpine) gets a prebuilt binary, or that the build stage has a compiler, and that `require("argon2")` works in the final image.
 
 ## CI and security workflows
 
@@ -32,13 +33,13 @@ The agent's permission rules don't let it edit the env example file, so a human 
 
 ## Phase 1
 
-The agent can't edit `.env.example`, so a human adds these lines:
+The agent can't edit the env example file, so a human added these lines (commit 347f08a):
 
-- [ ] `WEB_ORIGIN=http://localhost:3000` (API CORS and Origin check; comma-separated; https only in production)
-- [ ] `TRUST_PROXY=false` with a comment: on the VPS, set the reverse proxy IP/CIDR as the API sees it (not `loopback` behind Docker port publishing); `true` is refused
-- [ ] `MIGRATE_DATABASE_URL=mysql://migrator:change-me@localhost:3306/agent_console` with a comment: migration user, owns DDL, used only by `prisma migrate deploy`; falls back to `DATABASE_URL` when unset
-- [ ] A comment on `DATABASE_URL`: runtime app user, data access only, SELECT and INSERT only on AuditLog (see `docs/deploy-notes.md`)
-- [ ] `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` are unused (sessions use opaque tokens). Remove them from `.env.example` and, if you like, from `ci.yml`.
+- [x] `WEB_ORIGIN=http://localhost:3000` (API CORS and Origin check; comma-separated; https only in production)
+- [x] `TRUST_PROXY=false` with a comment: on the VPS, set the reverse proxy IP/CIDR as the API sees it (not `loopback` behind Docker port publishing); `true` is refused
+- [x] `MIGRATE_DATABASE_URL=mysql://migrator:change-me@localhost:3306/agent_console` with a comment: migration user, owns DDL, used only by `prisma migrate deploy`; falls back to `DATABASE_URL` when unset
+- [x] A comment on `DATABASE_URL`: runtime app user, data access only, SELECT and INSERT only on AuditLog (see `docs/deploy-notes.md`)
+- [x] `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` are unused (sessions use opaque tokens). Remove them from `.env.example` and, if you like, from `ci.yml`.
 
 Infrastructure:
 
@@ -48,9 +49,20 @@ Infrastructure:
 
 ## Phase 1b requirements (from the 1a security review)
 
-- [ ] Every email write and lookup goes through `normalizeEmail` / the shared schemas. `User.email` uses a case- and accent-insensitive collation, so a path that skips normalisation could match the same row through a different rate-limit bucket.
-- [ ] Refresh rotation is atomic: `updateMany({ where: { id, rotatedAt: null } })` inside a transaction, with `count === 0` treated as reuse (revoke the session and audit it). Also check `session.revokedAt` and `session.expiresAt`, and cap the refresh token's `expiresAt` at the session's.
-- [ ] The `__Host-` refresh cookie is sent on every API request (`Path=/`), so never log request headers, cookies or request objects.
+Done in Phase 1b (see `docs/plans/phase-1b.md`):
+
+- [x] Every email write and lookup goes through `normalizeEmail` / the shared schemas. `User.email` uses a case- and accent-insensitive collation, so a path that skips normalisation could match the same row through a different rate-limit bucket.
+- [x] Refresh rotation is atomic: `updateMany({ where: { id, rotatedAt: null } })` inside a transaction, with `count === 0` treated as reuse (revoke the session and audit it). Also check `session.revokedAt` and `session.expiresAt`, and cap the refresh token's `expiresAt` at the session's.
+- [x] The `__Host-` refresh cookie is sent on every API request (`Path=/`), so never log request headers, cookies or request objects. (ESLint rule plus the log-hygiene canary e2e test.)
+
+## Phase 1c (user management)
+
+- [ ] **Sessions per user.** Logging in again doesn't revoke the browser's previous session, and there is no cap on sessions per user (low risk: tokens are server-generated, so there's no session fixation). Add a "my sessions" list with revoke and revoke-all, and revoke the session from the presented cookies on login. (1b security review #9.)
+- [ ] Changing your own password requires the current password and revokes your other sessions; nobody can change their own role (approved plan).
+
+## Phase 4 (web)
+
+- [ ] **Single-flight refresh across tabs with the Web Locks API.** Refresh-token reuse detection revokes the whole session, so two tabs refreshing with the same token at once would log the user out. Wrap the refresh call in `navigator.locks.request("ac-refresh", …)`; inside the lock, first retry the original request (another tab may already have refreshed, and the new cookies are shared), and only call `POST /auth/refresh` if it still gets 401. Within one tab, share a single in-flight refresh promise.
 
 ## Dependencies
 

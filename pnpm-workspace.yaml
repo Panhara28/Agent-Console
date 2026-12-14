@@ -6,6 +6,8 @@ packages:
 onlyBuiltDependencies:
   - prisma
   - "@prisma/engines"
+  # Native argon2 binding: the install script selects a prebuilt binary (node-gyp-build).
+  - argon2
 # Optional native watcher for `jest --watch`; prebuilt binaries are used instead.
 ignoredBuiltDependencies:
   - "@parcel/watcher"
