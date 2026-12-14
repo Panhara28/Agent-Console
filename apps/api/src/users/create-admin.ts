@@ -1,6 +1,6 @@
 import {
+  EmailSchema,
   NewPasswordSchema,
-  normalizeEmail,
   PASSWORD_MAX_LENGTH,
   PASSWORD_MIN_LENGTH,
 } from "@agent-console/shared";
@@ -22,11 +22,8 @@ const CreateAdminEnvSchema = z.object({
   DATABASE_URL: z
     .string({ error: "is required" })
     .refine((v) => /^(mysql|mariadb):\/\//.test(v), "must be a mysql:// or mariadb:// URL"),
-  ADMIN_EMAIL: z
-    .string({ error: "is required" })
-    .max(320, "must be an email address")
-    .transform(normalizeEmail)
-    .pipe(z.email("must be an email address").max(254, "must be an email address")),
+  // The shared EmailSchema (normalised, ASCII only), the same rule as login and POST /users.
+  ADMIN_EMAIL: z.string({ error: "is required" }).pipe(EmailSchema),
   // Any problem is reported as the policy, without the zod message (which could quote the value).
   ADMIN_PASSWORD: NewPasswordSchema,
 });
@@ -58,7 +55,11 @@ export async function createAdmin(
   passwords: PasswordService,
   input: { email: string; password: string },
 ): Promise<{ id: string }> {
-  const email = normalizeEmail(input.email);
+  // Validated here as well as in parseCreateAdminEnv, so no caller can store an email the login
+  // schema would refuse (or one the database collation could equate with another account's).
+  const parsed = EmailSchema.safeParse(input.email);
+  if (!parsed.success) throw new CreateAdminError("ADMIN_EMAIL: must be an email address");
+  const email = parsed.data;
   const existing = await prisma.user.findUnique({ where: { email }, select: { id: true } });
   if (existing) throw new CreateAdminError("A user with this email already exists");
 

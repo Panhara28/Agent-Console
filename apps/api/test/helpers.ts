@@ -74,6 +74,22 @@ export function postJson(app: INestApplication, path: string, body: object = {},
   return req.send(JSON.stringify(body));
 }
 
+/** A JSON request with any method (PATCH, PUT, DELETE, POST), the allowed Origin and an optional cookie. */
+export function sendJson(
+  app: INestApplication,
+  method: "post" | "patch" | "put" | "delete",
+  path: string,
+  body: object = {},
+  cookie?: string,
+) {
+  const agent = request(app.getHttpServer());
+  const req = agent[method](path)
+    .set("Origin", TEST_ORIGIN)
+    .set("Content-Type", "application/json");
+  if (cookie) req.set("Cookie", cookie);
+  return req.send(JSON.stringify(body));
+}
+
 export interface SetCookie {
   name: string;
   value: string;
@@ -182,4 +198,25 @@ export async function clearRedisPrefix(redis: Redis, prefix: string): Promise<vo
     if (keys.length > 0) await redis.del(...keys);
     cursor = next;
   } while (cursor !== "0");
+}
+
+/**
+ * Disables every active admin except `keepIds`, so a test can control "how many active admins
+ * exist" for the last-admin rule. It mutates shared data, so it is only safe when the e2e suite
+ * runs with --runInBand (as `pnpm test:e2e` does) against a database whose name ends in `_test`;
+ * it refuses to run otherwise.
+ */
+export async function isolateActiveAdmins(
+  prisma: PrismaService,
+  keepIds: readonly string[],
+): Promise<void> {
+  const rows = await prisma.$queryRaw<{ name: string }[]>`SELECT DATABASE() AS name`;
+  const name = rows[0]?.name ?? "";
+  if (!name.endsWith("_test")) {
+    throw new Error("isolateActiveAdmins only runs against a database whose name ends in _test");
+  }
+  await prisma.user.updateMany({
+    where: { role: "admin", disabledAt: null, id: { notIn: [...keepIds] } },
+    data: { disabledAt: new Date() },
+  });
 }

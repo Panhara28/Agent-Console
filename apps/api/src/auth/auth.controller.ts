@@ -1,5 +1,7 @@
 import {
   Body,
+  ConflictException,
+  ForbiddenException,
   Controller,
   Get,
   HttpCode,
@@ -12,6 +14,8 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import {
+  type ChangePasswordRequest,
+  ChangePasswordRequestSchema,
   EmptyBodySchema,
   type LoginRequest,
   LoginRequestSchema,
@@ -100,6 +104,46 @@ export class AuthController {
       clientInfo(req),
     );
     clearSessionCookies(res);
+  }
+
+  /**
+   * Changes the caller's own password. Needs the current password (a wrong one is 403, not 401,
+   * so clients don't mistake it for an expired session). Success revokes every session of the
+   * user, including this one, and answers with new cookies.
+   */
+  @Authenticated()
+  @Audited("user.password_changed")
+  @Post("password")
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async changePassword(
+    @Body(new ZodValidationPipe(ChangePasswordRequestSchema)) body: ChangePasswordRequest,
+    @Req() req: HttpRequest,
+    @Res({ passthrough: true }) res: HttpResponse,
+  ): Promise<void> {
+    // AccessGuard has set req.auth for every @Authenticated route.
+    const auth = req.auth;
+    if (!auth) throw new UnauthorizedException();
+    let outcome;
+    try {
+      outcome = await this.auth.changePassword(auth.userId, body, clientInfo(req));
+    } catch (err) {
+      if (err instanceof RateLimiterUnavailableError) throw new ServiceUnavailableException();
+      throw err;
+    }
+    switch (outcome.kind) {
+      case "ok":
+        setSessionCookies(res, outcome.tokens);
+        return;
+      case "rate_limited":
+        res.setHeader("Retry-After", String(outcome.retryAfterSeconds));
+        throw new HttpException("Too many attempts", HttpStatus.TOO_MANY_REQUESTS);
+      case "bad_password":
+        throw new ForbiddenException("Current password is incorrect");
+      case "conflict":
+        throw new ConflictException("The password was changed by another request");
+      case "invalid":
+        throw new UnauthorizedException();
+    }
   }
 
   @Authenticated()

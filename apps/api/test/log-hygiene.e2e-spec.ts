@@ -9,6 +9,8 @@ import {
   parseSetCookies,
   postJson,
   rateLimitPrefixOf,
+  sessionCookieHeader,
+  signedInUser,
   TEST_ORIGIN,
   testRedis,
   userWithPassword,
@@ -80,6 +82,9 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
 
   it("leaks nothing across every kind of request", async () => {
     const http = () => request(app.getHttpServer());
+    const auditWatermark =
+      (await prisma.auditLog.findFirst({ orderBy: { id: "desc" }, select: { id: true } }))?.id ??
+      0n;
     const user = await userWithPassword(prisma);
     secrets.add(user.password);
 
@@ -190,10 +195,110 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
         .expect(500),
     );
 
+    // POST /auth/password: wrong current password, a password too long to be valid (400), then
+    // a real change whose new password is a canary.
+    const changing = await userWithPassword(prisma);
+    const changingLogin = await postJson(app, "/auth/login", {
+      email: changing.email,
+      password: changing.password,
+    }).expect(200);
+    const changingCookie = sessionCookieHeader(changingLogin);
+    const newCanary = `${CANARY}-new-password`;
+    secrets.add(changing.password).add(newCanary);
+    keep(
+      await postJson(
+        app,
+        "/auth/password",
+        { currentPassword: canaryPassword, newPassword: newCanary },
+        changingCookie,
+      ).expect(403),
+    );
+    keep(
+      await postJson(
+        app,
+        "/auth/password",
+        { currentPassword: canaryPassword, newPassword: `${newCanary}${"x".repeat(200)}` },
+        changingCookie,
+      ).expect(400),
+    );
+    const changed = keep(
+      await postJson(
+        app,
+        "/auth/password",
+        { currentPassword: changing.password, newPassword: newCanary },
+        changingCookie,
+      ).expect(204),
+    );
+    for (const cookie of parseSetCookies(changed).values()) secrets.add(cookie.value);
+
+    // POST /users with an admin-chosen canary password: created, duplicate, weak and invalid.
+    const admin = await signedInUser(prisma, "admin");
+    const createdEmail = `created-${Date.now()}@example.test`;
+    const adminPassword = `${CANARY}-admin-chosen-password`;
+    secrets.add(adminPassword);
+    keep(
+      await postJson(
+        app,
+        "/users",
+        { email: createdEmail, role: "viewer", password: adminPassword },
+        admin.cookie,
+      ).expect(201),
+    );
+    keep(
+      await postJson(
+        app,
+        "/users",
+        { email: createdEmail, role: "viewer", password: adminPassword },
+        admin.cookie,
+      ).expect(409),
+    );
+    keep(
+      await postJson(
+        app,
+        "/users",
+        { email: `weak-${Date.now()}@example.test`, role: "viewer", password: CANARY },
+        admin.cookie,
+      ).expect(400),
+    );
+    keep(
+      await postJson(
+        app,
+        "/users",
+        {
+          email: `extra-${Date.now()}@example.test`,
+          role: "viewer",
+          password: adminPassword,
+          x: 1,
+        },
+        admin.cookie,
+      ).expect(400),
+    );
+
     // The 500 must actually have been logged, or this test proves nothing about error logging.
     expect(logged.join("\n")).toContain("probe failure");
 
+    // Audit rows written during this test, including their metadata, must hold no secret either.
+    const auditText = JSON.stringify(
+      await prisma.auditLog.findMany({
+        where: { id: { gt: auditWatermark } },
+        select: {
+          actorType: true,
+          actorId: true,
+          action: true,
+          targetType: true,
+          targetId: true,
+          metadata: true,
+          ip: true,
+          // userAgent is left out on purpose: the audit log records the client's User-Agent by
+          // design, and this test sends a canary one on login.
+        },
+      }),
+    );
+    expect(auditText).toContain("user.password_changed");
+    expect(auditText).toContain("user.created");
+
     for (const secret of secrets) {
+      expect({ secret, inAudit: auditText.includes(secret) }).toEqual({ secret, inAudit: false });
       expect({ secret, inLogs: logged.some((line) => line.includes(secret)) }).toEqual({
         secret,
         inLogs: false,

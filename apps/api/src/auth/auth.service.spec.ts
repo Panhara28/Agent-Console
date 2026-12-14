@@ -67,3 +67,62 @@ describe("AuthService.login failures", () => {
     expect(hitEmail).toHaveBeenCalledWith("admin@example.com");
   });
 });
+
+describe("AuthService.changePassword", () => {
+  const body = { currentPassword: "old-password-123", newPassword: "new-password-456" };
+
+  function build(hit: { allowed: boolean; firstOverLimit: boolean }, passwordOk = true) {
+    const verify = jest.fn().mockResolvedValue(passwordOk);
+    const hash = jest.fn().mockResolvedValue("$argon2id$new");
+    const record = jest.fn().mockResolvedValue(undefined);
+    const findUnique = jest
+      .fn()
+      .mockResolvedValue({ id: "u1", passwordHash: "$argon2id$old", disabledAt: null });
+    const transaction = jest.fn();
+    const service = new AuthService(
+      { user: { findUnique }, $transaction: transaction } as unknown as PrismaService,
+      { record } as unknown as AuditService,
+      { verify, hash } as unknown as PasswordService,
+      {
+        hitPasswordChange: jest.fn().mockResolvedValue({ ...hit, retryAfterSeconds: 42 }),
+        resetPasswordChange: jest.fn(),
+      } as unknown as LoginRateLimiter,
+    );
+    return { service, verify, hash, record, findUnique, transaction };
+  }
+
+  it("does no database or argon2 work when over the limit, and audits only the first time", async () => {
+    const first = build({ allowed: false, firstOverLimit: true });
+    await expect(first.service.changePassword("u1", body, {})).resolves.toEqual({
+      kind: "rate_limited",
+      retryAfterSeconds: 42,
+    });
+    expect(first.findUnique).not.toHaveBeenCalled();
+    expect(first.verify).not.toHaveBeenCalled();
+    expect(first.hash).not.toHaveBeenCalled();
+    expect(first.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "user.password_change_failed",
+        metadata: { reason: "rate_limited" },
+      }),
+    );
+
+    const later = build({ allowed: false, firstOverLimit: false });
+    await later.service.changePassword("u1", body, {});
+    expect(later.record).not.toHaveBeenCalled();
+  });
+
+  it("refuses a wrong current password without hashing or opening a transaction", async () => {
+    const { service, hash, record, transaction } = build(
+      { allowed: true, firstOverLimit: false },
+      false,
+    );
+    await expect(service.changePassword("u1", body, {})).resolves.toEqual({ kind: "bad_password" });
+    expect(hash).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
+    const entry = record.mock.calls[0]?.[0];
+    expect(entry).toMatchObject({ metadata: { reason: "bad_password" } });
+    expect(JSON.stringify(entry)).not.toContain(body.currentPassword);
+    expect(JSON.stringify(entry)).not.toContain(body.newPassword);
+  });
+});

@@ -9,6 +9,16 @@ describe("audit contracts", () => {
   it("accepts known actions only", () => {
     expect(AuditActionSchema.parse("auth.login")).toBe("auth.login");
     expect(AuditActionSchema.safeParse("auth.anything").success).toBe(false);
+    for (const action of [
+      "user.created",
+      "user.role_changed",
+      "user.disabled",
+      "user.enabled",
+      "user.password_changed",
+      "user.password_change_failed",
+    ]) {
+      expect(AuditActionSchema.parse(action)).toBe(action);
+    }
   });
 
   it("rejects unknown keys in an entry", () => {

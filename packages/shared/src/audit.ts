@@ -12,6 +12,11 @@ export const AuditActionSchema = z.enum([
   "auth.refresh",
   "auth.refresh_reuse_detected",
   "user.created",
+  "user.role_changed",
+  "user.disabled",
+  "user.enabled",
+  "user.password_changed",
+  "user.password_change_failed",
 ]);
 export type AuditAction = z.infer<typeof AuditActionSchema>;
 

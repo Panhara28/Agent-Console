@@ -120,6 +120,23 @@ The e2e tests write to a real database and refuse any database whose name doesn'
   unset ADMIN_PASSWORD
   ```
 
+### User management
+
+All of these need an admin session except `POST /auth/password`, which any signed-in user can call. Bodies are JSON and strict (unknown fields give 400); every change writes an audit row in the same transaction.
+
+| Endpoint                  | What it does                                                                                                                                                                                              |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /users`              | Lists users, oldest first. Query: `cursor` (a user id), `limit` (1 to 100, default 50), `role`, `status` (`active` or `disabled`). Returns `{ items, nextCursor }`.                                       |
+| `POST /users`             | Creates a user: `{ email, role, password }`. The admin sets the initial password and hands it over outside the app. 409 if the email exists in any spelling.                                              |
+| `PATCH /users/:id/role`   | Changes a role: `{ role }`. Applies on the user's next request (no new login needed). Your own role: 403.                                                                                                 |
+| `POST /users/:id/disable` | Disables an account and revokes all its sessions at once. Yourself: 403. Body `{}`.                                                                                                                       |
+| `POST /users/:id/enable`  | Re-enables an account. The user must log in again; old sessions stay revoked. Body `{}`.                                                                                                                  |
+| `POST /auth/password`     | Changes your own password: `{ currentPassword, newPassword }`. 5 attempts per 15 minutes (429 with `Retry-After`). A wrong current password is 403. Revokes all your sessions and sets new cookies (204). |
+
+There is always at least one active admin: demoting or disabling the last one gives 409, even when two admins act on each other at the same moment (the change runs under a row lock on the active admins). Repeating a change that is already in place is a 200 with no audit row.
+
+**Email addresses are ASCII only.** Emails are trimmed, lowercased and NFKC-normalised, then must match a plain ASCII pattern (no accents or internationalised addresses). That keeps the database's case- and accent-insensitive collation from treating two different accepted addresses as one account. Accepting non-ASCII addresses would need a binary collation on `User.email` first (see `docs/follow-ups.md`).
+
 ### Logging rule
 
 Never log request or response objects, headers or cookies: the refresh cookie is sent with every API request. ESLint enforces this in `apps/api/src`, and `apps/api/test/log-hygiene.e2e-spec.ts` sends recognisable values through every kind of request and fails if any of them shows up in logs or responses. Don't add request-logging middleware without a reviewed redaction list.

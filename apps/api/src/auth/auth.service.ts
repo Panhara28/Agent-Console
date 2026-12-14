@@ -1,14 +1,16 @@
 import { Injectable } from "@nestjs/common";
-import type { LoginRequest, MeResponse } from "@agent-console/shared";
+import type { ChangePasswordRequest, LoginRequest, MeResponse } from "@agent-console/shared";
 import { AuditService } from "../audit/audit.service";
 import type { ClientInfo } from "../common/http";
+import { retryOnWriteConflict } from "../common/write-conflict";
 import { generateToken, hashToken } from "../common/tokens";
 import { Prisma } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
-import { ACCESS_TTL_MS, REFRESH_TTL_MS, SESSION_TTL_MS } from "./auth.constants";
+import { ACCESS_TTL_MS, REFRESH_TTL_MS } from "./auth.constants";
 import type { IssuedTokens } from "./cookies";
 import { LoginRateLimiter, type RateLimitResult } from "./login-rate-limiter.service";
 import { PasswordService } from "./password.service";
+import { createSession, revokeUserSessions } from "./sessions";
 
 export type RefreshOutcome =
   | { kind: "ok"; tokens: IssuedTokens }
@@ -21,6 +23,16 @@ export type LoginOutcome =
   | { kind: "ok"; user: MeResponse; tokens: IssuedTokens }
   | { kind: "invalid" }
   | { kind: "rate_limited"; retryAfterSeconds: number };
+
+export type ChangePasswordOutcome =
+  | { kind: "ok"; tokens: IssuedTokens }
+  /** The current password was wrong. */
+  | { kind: "bad_password" }
+  | { kind: "rate_limited"; retryAfterSeconds: number }
+  /** The password changed between the check and the update (a concurrent change won). */
+  | { kind: "conflict" }
+  /** The account no longer exists or was disabled. */
+  | { kind: "invalid" };
 
 @Injectable()
 export class AuthService {
@@ -79,7 +91,7 @@ export class AuthService {
       if (upgradedHash) {
         await tx.user.update({ where: { id: user.id }, data: { passwordHash: upgradedHash } });
       }
-      const issued = await this.createSession(tx, user.id, client, now);
+      const issued = await createSession(tx, user.id, client, now);
       await this.audit.record(
         {
           actor: { type: "user", id: user.id },
@@ -114,7 +126,7 @@ export class AuthService {
   ): Promise<RefreshOutcome> {
     if (!refreshToken) return { kind: "invalid" };
     const tokenHash = hashToken(refreshToken);
-    return this.retryOnWriteConflict(() =>
+    return retryOnWriteConflict(() =>
       this.prisma.$transaction((tx) => this.rotate(tx, tokenHash, client, now)),
     );
   }
@@ -270,17 +282,91 @@ export class AuthService {
     });
   }
 
-  /** Retries once on a MySQL deadlock or write conflict (Prisma P2034). On the retry, the losing
-   * request sees the token as already exchanged and takes the reuse path. */
-  private async retryOnWriteConflict<T>(run: () => Promise<T>): Promise<T> {
-    try {
-      return await run();
-    } catch (err) {
-      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2034") {
-        return run();
+  /**
+   * Changes the signed-in user's own password. Every attempt is counted first (5 per user per 15
+   * minutes), so an over-the-limit request does no argon2 work. A wrong current password is
+   * audited and refused. On success, one transaction replaces the hash (only if it is still the
+   * hash that was verified), revokes all the user's sessions including the current one, creates a
+   * new session and writes the audit row. The caller sets the new cookies.
+   *
+   * Throws RateLimiterUnavailableError when Redis is down (the controller answers 503).
+   */
+  async changePassword(
+    userId: string,
+    input: ChangePasswordRequest,
+    client: ClientInfo,
+    now = new Date(),
+  ): Promise<ChangePasswordOutcome> {
+    const actor = { type: "user", id: userId } as const;
+    const target = { type: "user", id: userId } as const;
+
+    const hit = await this.limiter.hitPasswordChange(userId);
+    if (!hit.allowed) {
+      // Audited once per window, so repeated attempts can't flood the audit log.
+      if (hit.firstOverLimit) {
+        await this.audit.record({
+          actor,
+          action: "user.password_change_failed",
+          target,
+          metadata: { reason: "rate_limited" },
+          ...client,
+        });
       }
-      throw err;
+      return { kind: "rate_limited", retryAfterSeconds: hit.retryAfterSeconds };
     }
+
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, passwordHash: true, disabledAt: true },
+    });
+    if (!user || user.disabledAt !== null) return { kind: "invalid" };
+
+    if (!(await this.passwords.verify(user.passwordHash, input.currentPassword))) {
+      await this.audit.record({
+        actor,
+        action: "user.password_change_failed",
+        target,
+        metadata: { reason: "bad_password" },
+        ...client,
+      });
+      return { kind: "bad_password" };
+    }
+
+    // Hash outside the transaction: argon2 takes tens of milliseconds.
+    const newHash = await this.passwords.hash(input.newPassword);
+    const tokens = await this.prisma.$transaction(async (tx) => {
+      // Compare-and-swap: the hash we verified against must still be current, and the account
+      // must still be enabled (an admin may have disabled it while the new hash was computed;
+      // without this, the new session would come back to life on re-enable).
+      const changed = await tx.user.updateMany({
+        where: { id: userId, passwordHash: user.passwordHash, disabledAt: null },
+        data: { passwordHash: newHash },
+      });
+      if (changed.count === 0) {
+        const current = await tx.user.findUnique({
+          where: { id: userId },
+          select: { disabledAt: true },
+        });
+        return !current || current.disabledAt !== null ? "invalid" : "conflict";
+      }
+      const sessionsRevoked = await revokeUserSessions(tx, userId, "password_change", now);
+      const issued = await createSession(tx, userId, client, now);
+      await this.audit.record(
+        {
+          actor,
+          action: "user.password_changed",
+          target,
+          metadata: { sessionsRevoked },
+          ...client,
+        },
+        tx,
+      );
+      return issued.tokens;
+    });
+    if (tokens === "invalid" || tokens === "conflict") return { kind: tokens };
+
+    await this.limiter.resetPasswordChange(userId);
+    return { kind: "ok", tokens };
   }
 
   private async rateLimited(
@@ -300,44 +386,5 @@ export class AuthService {
       });
     }
     return { kind: "rate_limited", retryAfterSeconds: hit.retryAfterSeconds };
-  }
-
-  /** New session with its first access and refresh tokens. Only the tokens' hashes are stored. */
-  private async createSession(
-    tx: Prisma.TransactionClient,
-    userId: string,
-    client: ClientInfo,
-    now: Date,
-  ): Promise<{ sessionId: string; tokens: IssuedTokens }> {
-    const accessToken = generateToken();
-    const refreshToken = generateToken();
-    const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
-    const accessExpiresAt = new Date(Math.min(now.getTime() + ACCESS_TTL_MS, expiresAt.getTime()));
-    const refreshExpiresAt = new Date(
-      Math.min(now.getTime() + REFRESH_TTL_MS, expiresAt.getTime()),
-    );
-    const session = await tx.session.create({
-      data: {
-        userId,
-        accessTokenHash: hashToken(accessToken),
-        accessExpiresAt,
-        expiresAt,
-        ip: client.ip?.slice(0, 45),
-        userAgent: client.userAgent?.slice(0, 512),
-        refreshTokens: {
-          create: { tokenHash: hashToken(refreshToken), expiresAt: refreshExpiresAt },
-        },
-      },
-      select: { id: true },
-    });
-    return {
-      sessionId: session.id,
-      tokens: {
-        accessToken,
-        refreshToken,
-        accessMaxAgeMs: accessExpiresAt.getTime() - now.getTime(),
-        refreshMaxAgeMs: refreshExpiresAt.getTime() - now.getTime(),
-      },
-    };
   }
 }

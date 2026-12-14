@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { Prisma } from "../src/generated/prisma/client";
 import { appUserGrantStatements } from "../src/database/grants";
+import { lockActiveAdmins } from "../src/users/admin-lock";
 import { PrismaService } from "../src/prisma/prisma.service";
 
 // Proves the append-only guarantee at the database level: a user restricted by
@@ -70,6 +71,19 @@ describe("database privileges for the app user (e2e)", () => {
     await app.user.update({ where: { id: created.id }, data: { role: "operator" } });
     await app.user.delete({ where: { id: created.id } });
     expect(await app.user.findUnique({ where: { email } })).toBeNull();
+  });
+
+  it("can lock user rows with SELECT ... FOR UPDATE (the active-admin lock)", async () => {
+    const email = `${user}-lock@example.test`;
+    const created = await app.user.create({
+      data: { email, passwordHash: "not-a-real-hash", role: "admin" },
+    });
+    try {
+      const ids = await app.$transaction((tx) => lockActiveAdmins(tx));
+      expect(ids).toContain(created.id);
+    } finally {
+      await app.user.delete({ where: { id: created.id } });
+    }
   });
 
   it("has no DDL rights", async () => {
