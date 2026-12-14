@@ -3,12 +3,19 @@ import type { LoginRequest, MeResponse } from "@agent-console/shared";
 import { AuditService } from "../audit/audit.service";
 import type { ClientInfo } from "../common/http";
 import { generateToken, hashToken } from "../common/tokens";
-import type { Prisma } from "../generated/prisma/client";
+import { Prisma } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { ACCESS_TTL_MS, REFRESH_TTL_MS, SESSION_TTL_MS } from "./auth.constants";
 import type { IssuedTokens } from "./cookies";
 import { LoginRateLimiter, type RateLimitResult } from "./login-rate-limiter.service";
 import { PasswordService } from "./password.service";
+
+export type RefreshOutcome =
+  | { kind: "ok"; tokens: IssuedTokens }
+  /** No such token, or its session is revoked, expired or belongs to a disabled user. */
+  | { kind: "invalid" }
+  /** A token that was already exchanged was presented again: the session has been revoked. */
+  | { kind: "reuse" };
 
 export type LoginOutcome =
   | { kind: "ok"; user: MeResponse; tokens: IssuedTokens }
@@ -88,6 +95,147 @@ export class AuthService {
 
     await this.limiter.resetEmail(user.email);
     return { kind: "ok", user: { id: user.id, email: user.email, role: user.role }, tokens };
+  }
+
+  /**
+   * Exchanges a refresh token for a new access and refresh token (rotation).
+   *
+   * Runs in one transaction. The token is claimed with
+   * `updateMany({ where: { id, rotatedAt: null } })`; a count of 0 means another request already
+   * exchanged it, which is treated like any other reuse: the whole session is revoked and
+   * auth.refresh_reuse_detected is recorded. The transaction returns its outcome instead of
+   * throwing, so the revocation and its audit row are committed before the caller answers 401.
+   * Rotation also replaces the session's access token, so the previous one stops working.
+   */
+  async refresh(
+    refreshToken: string | undefined,
+    client: ClientInfo,
+    now = new Date(),
+  ): Promise<RefreshOutcome> {
+    if (!refreshToken) return { kind: "invalid" };
+    const tokenHash = hashToken(refreshToken);
+    return this.retryOnWriteConflict(() =>
+      this.prisma.$transaction((tx) => this.rotate(tx, tokenHash, client, now)),
+    );
+  }
+
+  private async rotate(
+    tx: Prisma.TransactionClient,
+    tokenHash: string,
+    client: ClientInfo,
+    now: Date,
+  ): Promise<RefreshOutcome> {
+    const token = await tx.refreshToken.findUnique({
+      where: { tokenHash },
+      select: {
+        id: true,
+        expiresAt: true,
+        rotatedAt: true,
+        session: {
+          select: {
+            id: true,
+            revokedAt: true,
+            expiresAt: true,
+            user: { select: { id: true, disabledAt: true } },
+          },
+        },
+      },
+    });
+    if (!token) return { kind: "invalid" };
+    const { session } = token;
+    if (
+      session.revokedAt !== null ||
+      session.expiresAt <= now ||
+      token.expiresAt <= now ||
+      session.user.disabledAt !== null
+    ) {
+      return { kind: "invalid" };
+    }
+    if (token.rotatedAt !== null) {
+      return this.revokeForReuse(tx, session.id, session.user.id, client, now);
+    }
+    const claimed = await tx.refreshToken.updateMany({
+      where: { id: token.id, rotatedAt: null },
+      data: { rotatedAt: now },
+    });
+    if (claimed.count === 0) {
+      return this.revokeForReuse(tx, session.id, session.user.id, client, now);
+    }
+
+    const accessToken = generateToken();
+    const refreshToken = generateToken();
+    const cap = session.expiresAt.getTime();
+    const accessExpiresAt = new Date(Math.min(now.getTime() + ACCESS_TTL_MS, cap));
+    const refreshExpiresAt = new Date(Math.min(now.getTime() + REFRESH_TTL_MS, cap));
+    await tx.session.update({
+      where: { id: session.id },
+      data: { accessTokenHash: hashToken(accessToken), accessExpiresAt },
+      select: { id: true },
+    });
+    await tx.refreshToken.create({
+      data: {
+        sessionId: session.id,
+        tokenHash: hashToken(refreshToken),
+        expiresAt: refreshExpiresAt,
+      },
+      select: { id: true },
+    });
+    await this.audit.record(
+      {
+        actor: { type: "user", id: session.user.id },
+        action: "auth.refresh",
+        target: { type: "session", id: session.id },
+        ...client,
+      },
+      tx,
+    );
+    return {
+      kind: "ok",
+      tokens: {
+        accessToken,
+        refreshToken,
+        accessMaxAgeMs: accessExpiresAt.getTime() - now.getTime(),
+        refreshMaxAgeMs: refreshExpiresAt.getTime() - now.getTime(),
+      },
+    };
+  }
+
+  private async revokeForReuse(
+    tx: Prisma.TransactionClient,
+    sessionId: string,
+    userId: string,
+    client: ClientInfo,
+    now: Date,
+  ): Promise<RefreshOutcome> {
+    await tx.session.updateMany({
+      where: { id: sessionId, revokedAt: null },
+      data: { revokedAt: now, revokedReason: "refresh_reuse" },
+    });
+    await this.audit.record(
+      {
+        // Whoever presented the token may not be the user, so the actor is anonymous.
+        actor: { type: "anonymous" },
+        action: "auth.refresh_reuse_detected",
+        target: { type: "session", id: sessionId },
+        metadata: { userId },
+        ...client,
+      },
+      tx,
+    );
+    return { kind: "reuse" };
+  }
+
+  /** Retries once on a MySQL deadlock or write conflict (Prisma P2034). On the retry, the losing
+   * request sees the token as already exchanged and takes the reuse path. */
+  private async retryOnWriteConflict<T>(run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2034") {
+        return run();
+      }
+      throw err;
+    }
   }
 
   private async rateLimited(

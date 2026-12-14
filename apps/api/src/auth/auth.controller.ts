@@ -11,12 +11,18 @@ import {
   ServiceUnavailableException,
   UnauthorizedException,
 } from "@nestjs/common";
-import { type LoginRequest, LoginRequestSchema, type MeResponse } from "@agent-console/shared";
+import {
+  EmptyBodySchema,
+  type LoginRequest,
+  LoginRequestSchema,
+  type MeResponse,
+} from "@agent-console/shared";
 import { Audited, Authenticated, Public } from "../access/access.decorators";
 import { clientInfo, type HttpRequest, type HttpResponse } from "../common/http";
 import { ZodValidationPipe } from "../common/zod-validation.pipe";
 import { AuthService } from "./auth.service";
-import { setSessionCookies } from "./cookies";
+import { clearSessionCookies, setSessionCookies } from "./cookies";
+import { REFRESH_COOKIE } from "../common/tokens";
 import { RateLimiterUnavailableError } from "./login-rate-limiter.service";
 
 /** One message for unknown email, wrong password and disabled account. */
@@ -52,6 +58,28 @@ export class AuthController {
       case "invalid":
         throw new UnauthorizedException(INVALID_LOGIN_MESSAGE);
     }
+  }
+
+  /**
+   * Public because it authenticates with the refresh cookie, not the access cookie (which has
+   * usually expired by the time the client refreshes). The body must be `{}`.
+   */
+  @Public()
+  @Audited("auth.refresh")
+  @Post("refresh")
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async refresh(
+    @Body(new ZodValidationPipe(EmptyBodySchema)) _body: Record<string, never>,
+    @Req() req: HttpRequest,
+    @Res({ passthrough: true }) res: HttpResponse,
+  ): Promise<void> {
+    const outcome = await this.auth.refresh(req.cookies?.[REFRESH_COOKIE], clientInfo(req));
+    if (outcome.kind === "ok") {
+      setSessionCookies(res, outcome.tokens);
+      return;
+    }
+    clearSessionCookies(res);
+    throw new UnauthorizedException();
   }
 
   @Authenticated()
