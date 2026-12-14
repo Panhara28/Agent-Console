@@ -56,7 +56,7 @@ Follow the `feature-workflow` skill:
 ## Code conventions
 
 - **Commits:** Conventional Commits (`feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test:`, `ci:`)
-- **TypeScript:** `strict` mode. No `any` without a comment explaining why. Validate every external input with zod (in the API, use DTOs plus `ValidationPipe` with `whitelist` and `forbidNonWhitelisted`).
+- **TypeScript:** `strict` mode. No `any` without a comment explaining why. Validate every external input with zod (in the API, use `ZodValidationPipe` with a `.strict()` schema from `packages/shared`, so unknown fields are rejected).
 - **Shared contracts:** job payloads, findings and SSE events are defined once, in `packages/shared`.
 - **NestJS:** deny by default. Every route needs an explicit role rule. Every state-changing endpoint writes to the audit log.
 - **Prisma:** no `$queryRawUnsafe` or `$executeRawUnsafe`. Use explicit `select` for user data, and never return password hashes or tokens.

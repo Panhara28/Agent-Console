@@ -14,7 +14,7 @@ Rules:
 - Follow `CLAUDE.md`, `BUILD_PROMPT.md` and the plan you were given. If the plan is wrong or incomplete, stop and say so instead of improvising a large change.
 - Work one plan step at a time. After each step, run `pnpm --filter <app> lint typecheck test` for the apps you touched.
 - Define any contract crossing app boundaries (job payloads, findings, SSE events) once, in `packages/shared`, as a zod schema with an inferred type.
-- **API:** add an explicit role rule to every new route, write to the audit log on every state change, validate DTOs, and use Prisma `select` for user data.
+- **API:** add an explicit role rule to every new route, write to the audit log on every state change (`@Audited` plus `AuditService.record`, in the same transaction), validate input with `ZodValidationPipe` and a `.strict()` shared schema, and use Prisma `select` for user data.
 - **Web:** render agent output as sanitized markdown or escaped text only. Keep secrets on the server.
 - **Worker:**
   - Call the agent only through the `AgentRunner` interface. The `claude -p` runner spawns the CLI with `child_process.spawn` (or `execFile`) and an argument array, never through a shell and never by building a command string from repo or user input.
