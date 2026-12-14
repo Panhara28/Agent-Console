@@ -2,13 +2,15 @@ import { Injectable } from "@nestjs/common";
 import type { LoginRequest, MeResponse } from "@agent-console/shared";
 import { AuditService } from "../audit/audit.service";
 import type { ClientInfo } from "../common/http";
+import { retryOnWriteConflict } from "../common/write-conflict";
 import { generateToken, hashToken } from "../common/tokens";
 import { Prisma } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
-import { ACCESS_TTL_MS, REFRESH_TTL_MS, SESSION_TTL_MS } from "./auth.constants";
+import { ACCESS_TTL_MS, REFRESH_TTL_MS } from "./auth.constants";
 import type { IssuedTokens } from "./cookies";
 import { LoginRateLimiter, type RateLimitResult } from "./login-rate-limiter.service";
 import { PasswordService } from "./password.service";
+import { createSession } from "./sessions";
 
 export type RefreshOutcome =
   | { kind: "ok"; tokens: IssuedTokens }
@@ -79,7 +81,7 @@ export class AuthService {
       if (upgradedHash) {
         await tx.user.update({ where: { id: user.id }, data: { passwordHash: upgradedHash } });
       }
-      const issued = await this.createSession(tx, user.id, client, now);
+      const issued = await createSession(tx, user.id, client, now);
       await this.audit.record(
         {
           actor: { type: "user", id: user.id },
@@ -114,7 +116,7 @@ export class AuthService {
   ): Promise<RefreshOutcome> {
     if (!refreshToken) return { kind: "invalid" };
     const tokenHash = hashToken(refreshToken);
-    return this.retryOnWriteConflict(() =>
+    return retryOnWriteConflict(() =>
       this.prisma.$transaction((tx) => this.rotate(tx, tokenHash, client, now)),
     );
   }
@@ -270,19 +272,6 @@ export class AuthService {
     });
   }
 
-  /** Retries once on a MySQL deadlock or write conflict (Prisma P2034). On the retry, the losing
-   * request sees the token as already exchanged and takes the reuse path. */
-  private async retryOnWriteConflict<T>(run: () => Promise<T>): Promise<T> {
-    try {
-      return await run();
-    } catch (err) {
-      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2034") {
-        return run();
-      }
-      throw err;
-    }
-  }
-
   private async rateLimited(
     hit: RateLimitResult,
     scope: "ip" | "email",
@@ -300,44 +289,5 @@ export class AuthService {
       });
     }
     return { kind: "rate_limited", retryAfterSeconds: hit.retryAfterSeconds };
-  }
-
-  /** New session with its first access and refresh tokens. Only the tokens' hashes are stored. */
-  private async createSession(
-    tx: Prisma.TransactionClient,
-    userId: string,
-    client: ClientInfo,
-    now: Date,
-  ): Promise<{ sessionId: string; tokens: IssuedTokens }> {
-    const accessToken = generateToken();
-    const refreshToken = generateToken();
-    const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
-    const accessExpiresAt = new Date(Math.min(now.getTime() + ACCESS_TTL_MS, expiresAt.getTime()));
-    const refreshExpiresAt = new Date(
-      Math.min(now.getTime() + REFRESH_TTL_MS, expiresAt.getTime()),
-    );
-    const session = await tx.session.create({
-      data: {
-        userId,
-        accessTokenHash: hashToken(accessToken),
-        accessExpiresAt,
-        expiresAt,
-        ip: client.ip?.slice(0, 45),
-        userAgent: client.userAgent?.slice(0, 512),
-        refreshTokens: {
-          create: { tokenHash: hashToken(refreshToken), expiresAt: refreshExpiresAt },
-        },
-      },
-      select: { id: true },
-    });
-    return {
-      sessionId: session.id,
-      tokens: {
-        accessToken,
-        refreshToken,
-        accessMaxAgeMs: accessExpiresAt.getTime() - now.getTime(),
-        refreshMaxAgeMs: refreshExpiresAt.getTime() - now.getTime(),
-      },
-    };
   }
 }
