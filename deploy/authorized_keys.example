@@ -1,0 +1,4 @@
+# Add this line to ~deploy/.ssh/authorized_keys on each server (one line, no line breaks).
+# The forced command means the GitHub Actions key can ONLY run deploy.sh with a version tag:
+# no shell, no port forwarding, no file copy. Optionally add from="<GitHub runner or VPN IPs>".
+command="/opt/app/deploy.sh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty ssh-ed25519 AAAA...REPLACE_WITH_PUBLIC_KEY github-actions-deploy

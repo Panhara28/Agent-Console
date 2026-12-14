@@ -1,0 +1,83 @@
+# Production compose for the VPS (api + worker + MySQL + Redis). The web app is on Vercel.
+# Copy to /opt/app/docker-compose.yml. Secrets live in /opt/app/.env (chmod 600, never in git).
+# TODO: replace OWNER/REPO with your lowercase GitHub owner/repo.
+
+x-app: &app
+  restart: unless-stopped
+  env_file: .env
+  read_only: true
+  tmpfs: ["/tmp"]
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "5" }
+
+services:
+  api:
+    <<: *app
+    image: ghcr.io/OWNER/REPO/api:${IMAGE_TAG:?IMAGE_TAG is required}
+    ports: ["127.0.0.1:4000:4000"]       # Caddy/Nginx with TLS in front; not public directly
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    deploy:
+      resources: { limits: { cpus: "1.0", memory: 768M } }
+
+  worker:
+    <<: *app
+    image: ghcr.io/OWNER/REPO/worker:${IMAGE_TAG:?IMAGE_TAG is required}
+    # SECURITY: do NOT mount /var/run/docker.sock here. Job sandboxes must use a
+    # hardened runtime (e.g. gVisor/runsc, Sysbox) or a dedicated sandbox host
+    # with an egress allowlist. See BUILD_PROMPT.md section 5; the planner proposes the design.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 3s
+      retries: 6
+    depends_on:
+      redis: { condition: service_healthy }
+    deploy:
+      resources: { limits: { cpus: "2.0", memory: 2G } }
+
+  migrate:
+    # One-off job run by deploy.sh before the api restarts. Never runs automatically.
+    <<: *app
+    restart: "no"
+    image: ghcr.io/OWNER/REPO/api:${IMAGE_TAG:?IMAGE_TAG is required}
+    command: ["npx", "prisma", "migrate", "deploy"]
+    profiles: ["tools"]
+    depends_on:
+      mysql: { condition: service_healthy }
+
+  mysql:
+    image: mysql:8.4                    # TODO: pin by digest
+    restart: unless-stopped
+    env_file: .env
+    volumes: ["mysql-data:/var/lib/mysql"]
+    # No published ports: only reachable from the app containers.
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -p$${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine               # TODO: pin by digest
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"]
+    volumes: ["redis-data:/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a $${REDIS_PASSWORD} ping | grep PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  mysql-data:
+  redis-data:

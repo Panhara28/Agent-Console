@@ -1,0 +1,8 @@
+# Changes to the agent's guardrails, CI/CD and deploy files need review from these owners.
+# TODO: replace with your GitHub usernames or teams, then enable
+# "Require review from Code Owners" in the branch protection for main.
+
+/.claude/            @your-org/platform-leads
+/CLAUDE.md           @your-org/platform-leads
+/.github/            @your-org/platform-leads
+/deploy/             @your-org/platform-leads
