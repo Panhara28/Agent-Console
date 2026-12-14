@@ -1,6 +1,10 @@
-import { Controller, Get, Module, Req } from "@nestjs/common";
+import { Body, Controller, Get, HttpCode, Module, Post, Req } from "@nestjs/common";
+import { z } from "zod";
 import { Authenticated, OPERATOR_ROLES, Public, Roles } from "../../src/access/access.decorators";
 import type { HttpRequest } from "../../src/common/http";
+import { ZodValidationPipe } from "../../src/common/zod-validation.pipe";
+
+const EchoSchema = z.object({ name: z.string().max(100_000) }).strict();
 
 /** Test-only routes, one per kind of access rule. Mounted by e2e tests behind the real guards. */
 @Controller("probe")
@@ -27,6 +31,15 @@ class ProbeController {
   @Get("admin")
   adminRoute(): { ok: true } {
     return { ok: true };
+  }
+
+  @Public()
+  @HttpCode(200)
+  @Post("echo")
+  echo(@Body(new ZodValidationPipe(EchoSchema)) body: z.output<typeof EchoSchema>): {
+    name: string;
+  } {
+    return { name: body.name };
   }
 
   @Get("no-rule")
