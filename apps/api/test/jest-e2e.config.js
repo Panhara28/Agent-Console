@@ -4,6 +4,7 @@ module.exports = {
   testEnvironment: "node",
   roots: ["<rootDir>/test"],
   testRegex: "\\.e2e-spec\\.ts$",
+  setupFiles: ["<rootDir>/test/setup-env.ts"],
   transform: { "^.+\\.ts$": ["ts-jest", { tsconfig: "<rootDir>/tsconfig.json" }] },
   // CI runs e2e tests without building first, so map the shared package to its source.
   moduleNameMapper: { "^@agent-console/shared$": "<rootDir>/../../packages/shared/src" },

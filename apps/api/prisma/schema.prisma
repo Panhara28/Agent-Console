@@ -10,3 +10,83 @@ generator client {
 datasource db {
   provider = "mysql"
 }
+
+/// Access roles. Routes list the roles they allow explicitly; there is no implicit hierarchy.
+enum Role {
+  viewer
+  operator
+  approver
+  admin
+}
+
+enum ActorType {
+  user
+  agent
+  system
+  anonymous
+}
+
+model User {
+  id           String    @id @default(uuid(7)) @db.Char(36)
+  /// Stored normalised (see normalizeEmail in packages/shared).
+  email        String    @unique @db.VarChar(254)
+  passwordHash String    @db.VarChar(255)
+  role         Role      @default(viewer)
+  disabledAt   DateTime? @db.DateTime(3)
+  createdAt    DateTime  @default(now()) @db.DateTime(3)
+  updatedAt    DateTime  @updatedAt @db.DateTime(3)
+  sessions     Session[]
+}
+
+/// One login. Holds the hash of the current access token; refresh tokens rotate within it.
+model Session {
+  id              String         @id @default(uuid(7)) @db.Char(36)
+  userId          String         @db.Char(36)
+  user            User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// SHA-256 (hex) of the current opaque access token.
+  accessTokenHash String         @unique @db.Char(64)
+  accessExpiresAt DateTime       @db.DateTime(3)
+  /// Absolute session limit, counted from login. Refreshing never extends it.
+  expiresAt       DateTime       @db.DateTime(3)
+  revokedAt       DateTime?      @db.DateTime(3)
+  revokedReason   String?        @db.VarChar(64)
+  ip              String?        @db.VarChar(45)
+  userAgent       String?        @db.VarChar(512)
+  createdAt       DateTime       @default(now()) @db.DateTime(3)
+  refreshTokens   RefreshToken[]
+
+  @@index([userId])
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid(7)) @db.Char(36)
+  sessionId String    @db.Char(36)
+  session   Session   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  /// SHA-256 (hex) of the opaque refresh token. The token itself is never stored.
+  tokenHash String    @unique @db.Char(64)
+  expiresAt DateTime  @db.DateTime(3)
+  /// Set when exchanged for a new token. Presenting a rotated token again revokes the session.
+  rotatedAt DateTime? @db.DateTime(3)
+  createdAt DateTime  @default(now()) @db.DateTime(3)
+
+  @@index([sessionId])
+}
+
+/// Append-only. The runtime database user has only INSERT and SELECT on this table
+/// (see src/database/grants.ts). No foreign keys, so rows outlive the users they mention.
+model AuditLog {
+  id         BigInt    @id @default(autoincrement())
+  createdAt  DateTime  @default(now()) @db.DateTime(3)
+  actorType  ActorType
+  actorId    String?   @db.VarChar(64)
+  action     String    @db.VarChar(64)
+  targetType String?   @db.VarChar(64)
+  targetId   String?   @db.VarChar(64)
+  metadata   Json?
+  ip         String?   @db.VarChar(45)
+  userAgent  String?   @db.VarChar(512)
+
+  @@index([createdAt])
+  @@index([actorType, actorId])
+  @@index([action])
+}

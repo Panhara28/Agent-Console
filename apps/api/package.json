@@ -4,13 +4,15 @@
   "private": true,
   "type": "commonjs",
   "scripts": {
+    "prisma": "prisma",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/main.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
     "test": "jest",
     "test:e2e": "prisma generate && jest --config test/jest-e2e.config.js --runInBand",
-    "generate": "prisma generate"
+    "generate": "prisma generate",
+    "db:grants": "node dist/cli/db-grants.js"
   },
   "dependencies": {
     "@agent-console/shared": "workspace:*",
