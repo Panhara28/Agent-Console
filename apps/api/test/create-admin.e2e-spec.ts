@@ -62,6 +62,17 @@ describe("create-admin (e2e)", () => {
     expect(await prisma.user.count({ where: { email: address } })).toBe(1);
   });
 
+  it("refuses an email outside the shared EmailSchema even when called directly", async () => {
+    const before = await prisma.user.count();
+    await expect(
+      createAdmin(prisma, passwords, {
+        email: `admín-${randomUUID().slice(0, 8)}@example.com`,
+        password,
+      }),
+    ).rejects.toThrow("ADMIN_EMAIL: must be an email address");
+    expect(await prisma.user.count()).toBe(before);
+  });
+
   describe("environment", () => {
     const base = { DATABASE_URL: "mysql://u:p@127.0.0.1:3306/x", ADMIN_EMAIL: "Admin@Example.com" };
 
@@ -98,6 +109,16 @@ describe("create-admin (e2e)", () => {
         expect(message).toMatch(/^ADMIN_EMAIL: /);
         expect(message).not.toContain("canary");
       }
+    });
+
+    it("refuses an accented email (the login schema would refuse it too)", () => {
+      expect(() =>
+        parseCreateAdminEnv({
+          ...base,
+          ADMIN_EMAIL: "admín@example.com",
+          ADMIN_PASSWORD: "x".repeat(12),
+        }),
+      ).toThrow("ADMIN_EMAIL: must be an email address");
     });
   });
 });
