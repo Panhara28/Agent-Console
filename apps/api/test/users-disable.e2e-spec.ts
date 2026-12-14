@@ -4,6 +4,7 @@ import type Redis from "ioredis";
 import request from "supertest";
 import { UserSummarySchema } from "@agent-console/shared";
 import { PrismaService } from "../src/prisma/prisma.service";
+import { UsersService } from "../src/users/users.service";
 import {
   clearRedisPrefix,
   createTestApp,
@@ -155,5 +156,27 @@ describe("POST /users/:id/disable and /enable (e2e)", () => {
     const other = await signedInUser(prisma, "admin");
     await disable(other.userId).expect(200);
     await http().get("/users?limit=1").set("Cookie", other.cookie).expect(401);
+  });
+
+  it("enable re-checks the actor inside the transaction (demoted or disabled after the guard)", async () => {
+    // Over HTTP the guard would refuse these actors; calling the service directly stands in for
+    // a request that passed the guard just before the actor lost admin.
+    const users = app.get(UsersService);
+    const target = await signedInUser(prisma, "viewer", { disabled: true });
+    const demoted = await signedInUser(prisma, "viewer");
+    const disabledAdmin = await signedInUser(prisma, "admin", { disabled: true });
+    for (const actor of [demoted, disabledAdmin]) {
+      await expect(users.enable(target.userId, actor.userId, {})).rejects.toMatchObject({
+        status: 403,
+      });
+    }
+    const row = await prisma.user.findUniqueOrThrow({
+      where: { id: target.userId },
+      select: { disabledAt: true },
+    });
+    expect(row.disabledAt).not.toBeNull();
+    expect(
+      await prisma.auditLog.count({ where: { targetId: target.userId, action: "user.enabled" } }),
+    ).toBe(0);
   });
 });

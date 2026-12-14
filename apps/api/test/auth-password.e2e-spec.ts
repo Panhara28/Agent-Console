@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type Redis from "ioredis";
 import request from "supertest";
 import { AuthService } from "../src/auth/auth.service";
+import { PasswordService } from "../src/auth/password.service";
 import { PrismaService } from "../src/prisma/prisma.service";
 import {
   clearRedisPrefix,
@@ -217,5 +218,51 @@ describe("POST /auth/password (e2e)", () => {
     const outcomes = (await Promise.all(attempts)).map((o) => o.kind).sort();
     expect(outcomes).toEqual(["conflict", "ok"]);
     expect(await auditRows(user.id, "user.password_changed")).toHaveLength(1);
+  });
+
+  it("returns 401 and creates no session if the account is disabled while the new password is hashed", async () => {
+    const user = await signedIn();
+    const before = await prisma.user.findUniqueOrThrow({
+      where: { id: user.id },
+      select: { passwordHash: true },
+    });
+    const sessionsBefore = await prisma.session.count({ where: { userId: user.id } });
+    const realHash = PasswordService.prototype.hash;
+    const spy = jest.spyOn(PasswordService.prototype, "hash").mockImplementation(async function (
+      this: PasswordService,
+      password: string,
+    ) {
+      // An admin disables the account (revoking its sessions) between verify and the update.
+      await prisma.$transaction([
+        prisma.user.update({ where: { id: user.id }, data: { disabledAt: new Date() } }),
+        prisma.session.updateMany({
+          where: { userId: user.id, revokedAt: null },
+          data: { revokedAt: new Date(), revokedReason: "user_disabled" },
+        }),
+      ]);
+      return realHash.call(this, password);
+    });
+    let outcome;
+    try {
+      outcome = await app
+        .get(AuthService)
+        .changePassword(
+          user.id,
+          { currentPassword: user.password, newPassword: newPassword() },
+          {},
+        );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(outcome).toEqual({ kind: "invalid" });
+    const after = await prisma.user.findUniqueOrThrow({
+      where: { id: user.id },
+      select: { passwordHash: true },
+    });
+    expect(after.passwordHash).toBe(before.passwordHash);
+    // No new session that re-enabling the account would bring back.
+    expect(await prisma.session.count({ where: { userId: user.id } })).toBe(sessionsBefore);
+    expect(await prisma.session.count({ where: { userId: user.id, revokedAt: null } })).toBe(0);
+    expect(await auditRows(user.id, "user.password_changed")).toEqual([]);
   });
 });

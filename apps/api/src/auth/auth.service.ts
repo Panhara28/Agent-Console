@@ -335,11 +335,20 @@ export class AuthService {
     // Hash outside the transaction: argon2 takes tens of milliseconds.
     const newHash = await this.passwords.hash(input.newPassword);
     const tokens = await this.prisma.$transaction(async (tx) => {
+      // Compare-and-swap: the hash we verified against must still be current, and the account
+      // must still be enabled (an admin may have disabled it while the new hash was computed;
+      // without this, the new session would come back to life on re-enable).
       const changed = await tx.user.updateMany({
-        where: { id: userId, passwordHash: user.passwordHash },
+        where: { id: userId, passwordHash: user.passwordHash, disabledAt: null },
         data: { passwordHash: newHash },
       });
-      if (changed.count === 0) return null;
+      if (changed.count === 0) {
+        const current = await tx.user.findUnique({
+          where: { id: userId },
+          select: { disabledAt: true },
+        });
+        return !current || current.disabledAt !== null ? "invalid" : "conflict";
+      }
       const sessionsRevoked = await revokeUserSessions(tx, userId, "password_change", now);
       const issued = await createSession(tx, userId, client, now);
       await this.audit.record(
@@ -354,7 +363,7 @@ export class AuthService {
       );
       return issued.tokens;
     });
-    if (!tokens) return { kind: "conflict" };
+    if (tokens === "invalid" || tokens === "conflict") return { kind: tokens };
 
     await this.limiter.resetPasswordChange(userId);
     return { kind: "ok", tokens };

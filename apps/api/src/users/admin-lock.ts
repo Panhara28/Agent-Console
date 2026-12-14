@@ -68,3 +68,21 @@ export async function lockForAdminChange(
   if (!admins.includes(actorId)) throw new ForbiddenException();
   return target;
 }
+
+/**
+ * For admin actions that don't remove an admin (create user, enable): re-checks, inside the
+ * transaction, that the actor is still an active admin. The access guard read the role before
+ * the request's argon2 work, so an admin demoted or disabled in the meantime could otherwise
+ * still commit. `FOR SHARE` conflicts with the `FOR UPDATE` taken by demote and disable, so the
+ * two serialise, and after waiting this read sees the committed result. Must be the first
+ * statement of the transaction.
+ */
+export async function assertActorIsActiveAdmin(
+  tx: Prisma.TransactionClient,
+  actorId: string,
+): Promise<void> {
+  const rows = await tx.$queryRaw<{ role: string; disabledAt: Date | null }[]>`
+    SELECT role, disabledAt FROM \`User\` WHERE id = ${actorId} FOR SHARE`;
+  const row = rows[0];
+  if (!row || row.role !== "admin" || row.disabledAt !== null) throw new ForbiddenException();
+}

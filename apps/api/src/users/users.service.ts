@@ -19,7 +19,7 @@ import type { ClientInfo } from "../common/http";
 import { retryOnWriteConflict } from "../common/write-conflict";
 import { Prisma } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
-import { isActiveAdmin, lockForAdminChange } from "./admin-lock";
+import { assertActorIsActiveAdmin, isActiveAdmin, lockForAdminChange } from "./admin-lock";
 
 export const EMAIL_EXISTS_MESSAGE = "A user with this email already exists";
 
@@ -78,23 +78,27 @@ export class UsersService {
 
     const passwordHash = await this.passwords.hash(input.password);
     try {
-      return await this.prisma.$transaction(async (tx) => {
-        const user = await tx.user.create({
-          data: { email: input.email, passwordHash, role: input.role },
-          select: USER_SUMMARY_SELECT,
-        });
-        await this.audit.record(
-          {
-            actor: { type: "user", id: actorId },
-            action: "user.created",
-            target: { type: "user", id: user.id },
-            metadata: { role: user.role },
-            ...client,
-          },
-          tx,
-        );
-        return toUserSummary(user);
-      });
+      return await retryOnWriteConflict(() =>
+        this.prisma.$transaction(async (tx) => {
+          // The actor may have been demoted or disabled while the password was hashed.
+          await assertActorIsActiveAdmin(tx, actorId);
+          const user = await tx.user.create({
+            data: { email: input.email, passwordHash, role: input.role },
+            select: USER_SUMMARY_SELECT,
+          });
+          await this.audit.record(
+            {
+              actor: { type: "user", id: actorId },
+              action: "user.created",
+              target: { type: "user", id: user.id },
+              metadata: { role: user.role },
+              ...client,
+            },
+            tx,
+          );
+          return toUserSummary(user);
+        }),
+      );
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
         throw new ConflictException(EMAIL_EXISTS_MESSAGE);
@@ -213,30 +217,35 @@ export class UsersService {
   }
 
   /**
-   * Re-enables an account. It doesn't take the admin lock (it can't remove an admin) and never
+   * Re-enables an account. It doesn't take the admin lock (it can't remove an admin), but it
+   * re-checks the actor under a shared lock (assertActorIsActiveAdmin). It never
    * restores revoked sessions: the user has to log in again. Already enabled is a 200 with no
    * audit row.
    */
   async enable(id: string, actorId: string, client: ClientInfo): Promise<UserSummary> {
-    return this.prisma.$transaction(async (tx) => {
-      const changed = await tx.user.updateMany({
-        where: { id, disabledAt: { not: null } },
-        data: { disabledAt: null },
-      });
-      const user = await tx.user.findUnique({ where: { id }, select: USER_SUMMARY_SELECT });
-      if (!user) throw new NotFoundException("User not found");
-      if (changed.count > 0) {
-        await this.audit.record(
-          {
-            actor: { type: "user", id: actorId },
-            action: "user.enabled",
-            target: { type: "user", id },
-            ...client,
-          },
-          tx,
-        );
-      }
-      return toUserSummary(user);
-    });
+    return retryOnWriteConflict(() =>
+      this.prisma.$transaction(async (tx) => {
+        // The actor may have been demoted or disabled after the access guard ran.
+        await assertActorIsActiveAdmin(tx, actorId);
+        const changed = await tx.user.updateMany({
+          where: { id, disabledAt: { not: null } },
+          data: { disabledAt: null },
+        });
+        const user = await tx.user.findUnique({ where: { id }, select: USER_SUMMARY_SELECT });
+        if (!user) throw new NotFoundException("User not found");
+        if (changed.count > 0) {
+          await this.audit.record(
+            {
+              actor: { type: "user", id: actorId },
+              action: "user.enabled",
+              target: { type: "user", id },
+              ...client,
+            },
+            tx,
+          );
+        }
+        return toUserSummary(user);
+      }),
+    );
   }
 }

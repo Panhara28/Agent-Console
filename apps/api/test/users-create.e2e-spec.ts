@@ -2,6 +2,7 @@ import type { INestApplication } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import type Redis from "ioredis";
 import { UserSummarySchema } from "@agent-console/shared";
+import { PasswordService } from "../src/auth/password.service";
 import { PrismaService } from "../src/prisma/prisma.service";
 import {
   clearRedisPrefix,
@@ -139,5 +140,47 @@ describe("POST /users (e2e)", () => {
       select: { metadata: true, ip: true, userAgent: true },
     });
     expect(JSON.stringify(rows)).not.toContain(password);
+  });
+
+  it("refuses with 403 if the admin is demoted while the password is being hashed", async () => {
+    // The access guard passed before the argon2 work; the transaction must re-check the actor.
+    const actor = await signedInUser(prisma, "admin");
+    const email = newEmail();
+    const realHash = PasswordService.prototype.hash;
+    const spy = jest.spyOn(PasswordService.prototype, "hash").mockImplementation(async function (
+      this: PasswordService,
+      password: string,
+    ) {
+      await prisma.user.update({ where: { id: actor.userId }, data: { role: "viewer" } });
+      return realHash.call(this, password);
+    });
+    try {
+      await create({ email, role: "admin", password: goodPassword() }, actor.cookie).expect(403);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await prisma.user.count({ where: { email: email.toLowerCase() } })).toBe(0);
+    expect(
+      await prisma.auditLog.count({ where: { actorId: actor.userId, action: "user.created" } }),
+    ).toBe(0);
+  });
+
+  it("refuses with 403 if the admin is disabled while the password is being hashed", async () => {
+    const actor = await signedInUser(prisma, "admin");
+    const email = newEmail();
+    const realHash = PasswordService.prototype.hash;
+    const spy = jest.spyOn(PasswordService.prototype, "hash").mockImplementation(async function (
+      this: PasswordService,
+      password: string,
+    ) {
+      await prisma.user.update({ where: { id: actor.userId }, data: { disabledAt: new Date() } });
+      return realHash.call(this, password);
+    });
+    try {
+      await create({ email, role: "viewer", password: goodPassword() }, actor.cookie).expect(403);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await prisma.user.count({ where: { email: email.toLowerCase() } })).toBe(0);
   });
 });
