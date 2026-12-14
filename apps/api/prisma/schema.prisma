@@ -1,0 +1,7 @@
+// Baseline schema for Phase 0: datasource only, no models yet.
+// The data model and @prisma/client arrive in Phase 1.
+// The connection URL comes from DATABASE_URL (see prisma.config.ts).
+
+datasource db {
+  provider = "mysql"
+}

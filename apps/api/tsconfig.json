@@ -8,5 +8,5 @@
     "types": ["node", "jest"],
     "outDir": "dist"
   },
-  "include": ["src", "test"]
+  "include": ["src", "test", "prisma.config.ts"]
 }
