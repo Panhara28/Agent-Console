@@ -10,6 +10,7 @@ import { CsrfGuard } from "./csrf.guard";
 const config = loadEnv({
   DATABASE_URL: "mysql://u:p@127.0.0.1:1/x",
   WEB_ORIGIN: "https://console.example.com,http://localhost:3000",
+  REDIS_URL: "redis://127.0.0.1:1",
 });
 
 function check(method: string, headers: Record<string, string>, skip = false): boolean {

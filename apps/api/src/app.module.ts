@@ -5,6 +5,7 @@ import { ConfigModule } from "./config/config.module";
 import type { AppConfig } from "./config/env";
 import { HealthController } from "./health/health.controller";
 import { PrismaModule } from "./prisma/prisma.module";
+import { RedisModule } from "./redis/redis.module";
 
 @Module({})
 export class AppModule {
@@ -15,6 +16,7 @@ export class AppModule {
       imports: [
         ConfigModule.forRoot(config),
         PrismaModule,
+        RedisModule,
         AuditModule,
         AccessModule,
         ...extraImports,

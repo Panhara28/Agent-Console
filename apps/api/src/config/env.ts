@@ -78,6 +78,17 @@ const webOriginSchema = z
     return origins;
   });
 
+const redisUrlSchema = z
+  .string()
+  .min(1, "is required")
+  .refine((v) => {
+    try {
+      return ["redis:", "rediss:"].includes(new URL(v).protocol);
+    } catch {
+      return false;
+    }
+  }, "must be a redis:// or rediss:// URL");
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -88,6 +99,7 @@ const envSchema = z
       .refine((v) => /^(mysql|mariadb):\/\//.test(v), "must be a mysql:// or mariadb:// URL"),
     WEB_ORIGIN: webOriginSchema,
     TRUST_PROXY: trustProxySchema,
+    REDIS_URL: redisUrlSchema,
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === "production" && env.WEB_ORIGIN.some((o) => !o.startsWith("https://"))) {
@@ -95,6 +107,13 @@ const envSchema = z
         code: "custom",
         path: ["WEB_ORIGIN"],
         message: "must use https:// in production",
+      });
+    }
+    if (env.NODE_ENV === "production" && new URL(env.REDIS_URL).password === "") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["REDIS_URL"],
+        message: "must include a password in production",
       });
     }
   });
