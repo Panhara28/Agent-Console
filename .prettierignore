@@ -1,0 +1,12 @@
+pnpm-lock.yaml
+**/dist/
+**/.next/
+**/coverage/
+**/playwright-report/
+**/test-results/
+**/prisma/migrations/
+.claude/
+.github/
+deploy/
+BUILD_PROMPT.md
+CLAUDE.md

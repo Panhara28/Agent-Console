@@ -8,3 +8,8 @@ node_modules/
 .turbo/
 .next/
 dist/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo
+next-env.d.ts
