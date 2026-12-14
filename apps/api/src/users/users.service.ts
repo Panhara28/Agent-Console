@@ -1,6 +1,7 @@
-import { ConflictException, Injectable } from "@nestjs/common";
+import { ConflictException, ForbiddenException, Injectable } from "@nestjs/common";
 import type {
   CreateUserRequest,
+  Role,
   UserListQuery,
   UserPage,
   UserSummary,
@@ -9,8 +10,10 @@ import { UserPageSchema } from "@agent-console/shared";
 import { AuditService } from "../audit/audit.service";
 import { PasswordService } from "../auth/password.service";
 import type { ClientInfo } from "../common/http";
+import { retryOnWriteConflict } from "../common/write-conflict";
 import { Prisma } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
+import { isActiveAdmin, lockForAdminChange } from "./admin-lock";
 
 export const EMAIL_EXISTS_MESSAGE = "A user with this email already exists";
 
@@ -113,5 +116,51 @@ export class UsersService {
       items: page.map(toUserSummary),
       nextCursor: rows.length > query.limit && last ? last.id : null,
     });
+  }
+
+  /**
+   * Changes a user's role. Nobody can change their own role (403, checked before any database
+   * work). The change runs under the active-admin lock; see lockForAdminChange. A role change
+   * doesn't touch sessions: SessionResolver reads the role from the database on every request.
+   * Setting the role a user already has is a 200 with no audit row.
+   */
+  async changeRole(
+    id: string,
+    role: Role,
+    actorId: string,
+    client: ClientInfo,
+  ): Promise<UserSummary> {
+    if (id === actorId) throw new ForbiddenException("You can't change your own role");
+    return retryOnWriteConflict(() =>
+      this.prisma.$transaction(async (tx) => {
+        const target = await lockForAdminChange(
+          tx,
+          actorId,
+          id,
+          (user) => isActiveAdmin(user) && role !== "admin",
+        );
+        if (target.role === role) {
+          return toUserSummary(
+            await tx.user.findUniqueOrThrow({ where: { id }, select: USER_SUMMARY_SELECT }),
+          );
+        }
+        const updated = await tx.user.update({
+          where: { id },
+          data: { role },
+          select: USER_SUMMARY_SELECT,
+        });
+        await this.audit.record(
+          {
+            actor: { type: "user", id: actorId },
+            action: "user.role_changed",
+            target: { type: "user", id },
+            metadata: { from: target.role, to: role },
+            ...client,
+          },
+          tx,
+        );
+        return toUserSummary(updated);
+      }),
+    );
   }
 }

@@ -2,6 +2,8 @@ import {
   Body,
   Controller,
   Get,
+  Param,
+  Patch,
   HttpCode,
   HttpStatus,
   Post,
@@ -10,9 +12,12 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import {
+  type ChangeRoleRequest,
+  ChangeRoleRequestSchema,
   type CreateUserRequest,
   CreateUserRequestSchema,
   type UserListQuery,
+  UserIdParamSchema,
   UserListQuerySchema,
   type UserPage,
   type UserSummary,
@@ -42,6 +47,17 @@ export class UsersController {
     @Req() req: HttpRequest,
   ): Promise<UserSummary> {
     return this.users.create(body, requireAuth(req).userId, clientInfo(req));
+  }
+
+  @Roles("admin")
+  @Audited("user.role_changed")
+  @Patch(":id/role")
+  changeRole(
+    @Param("id", new ZodValidationPipe(UserIdParamSchema)) id: string,
+    @Body(new ZodValidationPipe(ChangeRoleRequestSchema)) body: ChangeRoleRequest,
+    @Req() req: HttpRequest,
+  ): Promise<UserSummary> {
+    return this.users.changeRole(id, body.role, requireAuth(req).userId, clientInfo(req));
   }
 }
 
