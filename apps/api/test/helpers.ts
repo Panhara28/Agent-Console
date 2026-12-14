@@ -2,12 +2,19 @@ import "reflect-metadata";
 import { randomUUID } from "node:crypto";
 import type { INestApplication, Type } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
+import request from "supertest";
 import type { Role } from "@agent-console/shared";
 import type Redis from "ioredis";
 import { configureApp } from "../src/app";
 import { AppModule } from "../src/app.module";
 import { type AppConfig, loadEnv } from "../src/config/env";
-import { ACCESS_COOKIE, generateToken, hashToken } from "../src/common/tokens";
+import { ACCESS_COOKIE, generateToken, hashToken, REFRESH_COOKIE } from "../src/common/tokens";
+import {
+  DEFAULT_LOGIN_RATE_LIMIT,
+  LOGIN_RATE_LIMIT_OPTIONS,
+  type LoginRateLimitOptions,
+} from "../src/auth/login-rate-limiter.service";
+import { PasswordService } from "../src/auth/password.service";
 import { PrismaService } from "../src/prisma/prisma.service";
 import { createRedisClient } from "../src/redis/redis.module";
 
@@ -17,16 +24,105 @@ export function testConfig(): AppConfig {
   return loadEnv(process.env);
 }
 
+export interface TestAppOptions {
+  /** Overrides for the login rate limiter. Every app gets its own Redis key prefix, and a high
+   * per-IP limit unless a test sets one (all test requests come from the same address). */
+  rateLimit?: Partial<LoginRateLimitOptions>;
+}
+
 /** The real app (same HTTP settings as main.ts), plus optional test-only modules. */
-export async function createTestApp(extraImports: Type[] = []): Promise<INestApplication> {
+export async function createTestApp(
+  extraImports: Type[] = [],
+  options: TestAppOptions = {},
+): Promise<INestApplication> {
   const config = testConfig();
+  const rateLimit: LoginRateLimitOptions = {
+    ...DEFAULT_LOGIN_RATE_LIMIT,
+    ipLimit: 10_000,
+    prefix: uniqueRateLimitPrefix(),
+    ...options.rateLimit,
+  };
   const moduleRef = await Test.createTestingModule({
     imports: [AppModule.forRoot(config, extraImports)],
-  }).compile();
+  })
+    .overrideProvider(LOGIN_RATE_LIMIT_OPTIONS)
+    .useValue(rateLimit)
+    .compile();
   const app = moduleRef.createNestApplication({ bodyParser: false });
   configureApp(app, config);
   await app.init();
   return app;
+}
+
+/** The rate-limit key prefix the app was built with (for cleanup). */
+export function rateLimitPrefixOf(app: INestApplication): string {
+  return app.get<LoginRateLimitOptions>(LOGIN_RATE_LIMIT_OPTIONS).prefix;
+}
+
+/** A JSON request with the allowed Origin, as the web app sends it (CsrfGuard requires both). */
+export function postJson(app: INestApplication, path: string, body: object = {}, cookie?: string) {
+  const req = request(app.getHttpServer())
+    .post(path)
+    .set("Origin", TEST_ORIGIN)
+    .set("Content-Type", "application/json");
+  if (cookie) req.set("Cookie", cookie);
+  return req.send(JSON.stringify(body));
+}
+
+export interface SetCookie {
+  name: string;
+  value: string;
+  /** Lowercased attribute names, with their values ("" for flags). */
+  attributes: Record<string, string>;
+}
+
+/** Parses Set-Cookie headers. (Supertest won't send Secure cookies over http, so tests pass
+ * Cookie headers themselves.) */
+export function parseSetCookies(res: { headers: Record<string, unknown> }): Map<string, SetCookie> {
+  const raw = res.headers["set-cookie"];
+  const lines = Array.isArray(raw) ? (raw as string[]) : typeof raw === "string" ? [raw] : [];
+  const cookies = new Map<string, SetCookie>();
+  for (const line of lines) {
+    const [pair = "", ...attrs] = line.split(";").map((p) => p.trim());
+    const eq = pair.indexOf("=");
+    const name = pair.slice(0, eq);
+    const attributes: Record<string, string> = {};
+    for (const attr of attrs) {
+      const i = attr.indexOf("=");
+      if (i === -1) attributes[attr.toLowerCase()] = "";
+      else attributes[attr.slice(0, i).toLowerCase()] = attr.slice(i + 1);
+    }
+    cookies.set(name, { name, value: decodeURIComponent(pair.slice(eq + 1)), attributes });
+  }
+  return cookies;
+}
+
+/** The Cookie header for a login or refresh response's session cookies. */
+export function sessionCookieHeader(res: { headers: Record<string, unknown> }): string {
+  const cookies = parseSetCookies(res);
+  const at = cookies.get(ACCESS_COOKIE)?.value;
+  const rt = cookies.get(REFRESH_COOKIE)?.value;
+  if (!at || !rt) throw new Error("response didn't set both session cookies");
+  return `${ACCESS_COOKIE}=${at}; ${REFRESH_COOKIE}=${rt}`;
+}
+
+/** A user with a real argon2id password hash (as create-admin or login would make it). */
+export async function userWithPassword(
+  prisma: PrismaService,
+  options: { role?: Role; password?: string; email?: string; disabled?: boolean } = {},
+): Promise<{ id: string; email: string; password: string }> {
+  const password = options.password ?? `pw-${randomUUID()}`;
+  const email = options.email ?? uniqueEmail();
+  const user = await prisma.user.create({
+    data: {
+      email,
+      passwordHash: await new PasswordService().hash(password),
+      role: options.role ?? "viewer",
+      disabledAt: options.disabled ? new Date() : null,
+    },
+    select: { id: true },
+  });
+  return { id: user.id, email, password };
 }
 
 export function uniqueEmail(): string {
