@@ -51,3 +51,7 @@ Infrastructure:
 - [ ] Every email write and lookup goes through `normalizeEmail` / the shared schemas. `User.email` uses a case- and accent-insensitive collation, so a path that skips normalisation could match the same row through a different rate-limit bucket.
 - [ ] Refresh rotation is atomic: `updateMany({ where: { id, rotatedAt: null } })` inside a transaction, with `count === 0` treated as reuse (revoke the session and audit it). Also check `session.revokedAt` and `session.expiresAt`, and cap the refresh token's `expiresAt` at the session's.
 - [ ] The `__Host-` refresh cookie is sent on every API request (`Path=/`), so never log request headers, cookies or request objects.
+
+## Dependencies
+
+- [ ] Remove the `effect` override from `pnpm-workspace.yaml` when a stable Prisma release depends on effect ≥3.22.x. (Prisma 7.10.1 pins effect 3.20.0, which has GHSA-7589-6fvf-x4pw; the override pins 3.22.6.)
