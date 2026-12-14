@@ -18,6 +18,8 @@ services:
       - "127.0.0.1:${MYSQL_HOST_PORT:-3306}:3306"
     volumes:
       - mysql-data:/var/lib/mysql
+      # Creates agent_console_test on first start (new volume only).
+      - ./docker/mysql-init:/docker-entrypoint-initdb.d:ro
     security_opt: ["no-new-privileges:true"]
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -p$${MYSQL_ROOT_PASSWORD} --silent"]

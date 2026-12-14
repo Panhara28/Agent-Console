@@ -71,15 +71,37 @@ If MySQL or Redis already run on your machine, set `MYSQL_HOST_PORT` / `REDIS_HO
 
 ### Commands (from the repo root)
 
-| Command                                                     | What it does                                                                                           |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `pnpm lint` / `pnpm typecheck` / `pnpm test` / `pnpm build` | Runs the task in every package through Turborepo                                                       |
-| `pnpm --filter api test:e2e`                                | API end-to-end tests (Supertest)                                                                       |
-| `pnpm --filter web test:e2e`                                | Web end-to-end tests (Playwright). Run `pnpm --filter web exec playwright install chromium` once first |
-| `pnpm --filter api exec prisma validate`                    | Checks the Prisma schema (needs `DATABASE_URL`)                                                        |
-| `pnpm format`                                               | Formats the repo with Prettier                                                                         |
+| Command                                                                  | What it does                                                                                           |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| `pnpm lint` / `pnpm typecheck` / `pnpm test` / `pnpm build`              | Runs the task in every package through Turborepo                                                       |
+| `pnpm --filter api test:e2e`                                             | API end-to-end tests (Supertest)                                                                       |
+| `pnpm --filter web test:e2e`                                             | Web end-to-end tests (Playwright). Run `pnpm --filter web exec playwright install chromium` once first |
+| `pnpm --filter api prisma validate`                                      | Checks the Prisma schema                                                                               |
+| `pnpm --filter api prisma migrate dev`                                   | Creates or applies migrations on a **local** database                                                  |
+| `pnpm --filter api db:grants --database … --app-user … --migrate-user …` | Prints the GRANT SQL for the two database users (after `pnpm --filter api build`)                      |
+| `pnpm format`                                                            | Formats the repo with Prettier                                                                         |
 
 Health endpoints: api `GET http://localhost:4000/health`, worker `GET http://localhost:4100/health`.
+
+### API e2e tests locally
+
+The e2e tests write to a real database and refuse any database whose name doesn't end in `_test`.
+
+1. `docker compose -f docker-compose.dev.yml up -d` creates `agent_console_test` on a new volume. On an existing volume, create it once as root: `CREATE DATABASE agent_console_test;`
+2. Use the root user for the test database: the privilege test creates a temporary restricted user, and `migrate dev` needs to create a shadow database.
+
+   ```bash
+   export DATABASE_URL="mysql://root:change-me@127.0.0.1:3306/agent_console_test"
+   pnpm --filter api prisma migrate dev     # applies migrations to the test database
+   pnpm --filter api test:e2e
+   ```
+
+### API access rules
+
+- Every route declares `@Public()`, `@Authenticated()` or `@Roles(...)`. A route with no rule is refused (deny by default), and a unit test fails the build if one exists. Roles have no hierarchy; operator routes use `OPERATOR_ROLES` (operator, approver, admin).
+- Every state-changing route has `@Audited(action)` and writes an `AuditLog` row with `AuditService.record`, inside the same transaction as the change.
+- POST, PUT, PATCH and DELETE requests must send `Content-Type: application/json` and an `Origin` listed in `WEB_ORIGIN`.
+- `AuditLog` is append-only: the runtime database user can only INSERT and SELECT on it. See `docs/deploy-notes.md`.
 
 ### Dependency policy
 

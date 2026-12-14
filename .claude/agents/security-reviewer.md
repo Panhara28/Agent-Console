@@ -31,7 +31,7 @@ Only run read-only commands: `git diff`, `git log`, and the scanners listed belo
 - **Web:** XSS, CSRF, CORS misconfiguration (`*` with credentials), missing security headers
 - **Dependencies:** new packages (check they are well known and maintained, and look for typosquatting), known CVEs
 - **Docker/CI:** running as root, `latest` tags, secrets in build args, unpinned GitHub Actions, `pull_request_target` misuse, overly broad workflow `permissions`
-- **NestJS / Prisma:** routes missing a role guard (deny by default), missing audit-log writes on state changes, `$queryRawUnsafe` or `$executeRawUnsafe`, user data returned without `select`, DTOs without `whitelist` / `forbidNonWhitelisted`
+- **NestJS / Prisma:** routes missing a role guard (deny by default), missing audit-log writes on state changes, `$queryRawUnsafe` or `$executeRawUnsafe`, user data returned without `select`, request bodies, params or queries not validated by `ZodValidationPipe` with a `.strict()` schema, routes missing `@Audited` on state changes, state-changing routes marked `@SkipCsrf` without another authentication method (such as a verified webhook signature), and any grant that lets the runtime database user UPDATE or DELETE `AuditLog`
 - **Next.js:** `dangerouslySetInnerHTML`, secrets in client components or `NEXT_PUBLIC_*` variables, server actions without auth checks, open redirects
 - **AI agent worker (high priority):**
   - Prompt injection: repo, issue or PR text that could steer tool use; agent output treated as trusted (rendered as HTML, used to approve, used to change roles)

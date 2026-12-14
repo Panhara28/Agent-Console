@@ -29,3 +29,29 @@ The agent's permission rules don't let it edit the env example file, so a human 
 ## Repository setup
 
 - [x] Create the GitHub repo and remote, add the `CLAUDE_CODE_OAUTH_TOKEN` secret, and turn on branch protection for `main`.
+
+## Phase 1
+
+The agent can't edit `.env.example`, so a human adds these lines:
+
+- [ ] `WEB_ORIGIN=http://localhost:3000` (API CORS and Origin check; comma-separated; https only in production)
+- [ ] `TRUST_PROXY=false` with a comment: on the VPS, set the reverse proxy IP/CIDR as the API sees it (not `loopback` behind Docker port publishing); `true` is refused
+- [ ] `MIGRATE_DATABASE_URL=mysql://migrator:change-me@localhost:3306/agent_console` with a comment: migration user, owns DDL, used only by `prisma migrate deploy`; falls back to `DATABASE_URL` when unset
+- [ ] A comment on `DATABASE_URL`: runtime app user, data access only, SELECT and INSERT only on AuditLog (see `docs/deploy-notes.md`)
+- [ ] `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` are unused (sessions use opaque tokens). Remove them from `.env.example` and, if you like, from `ci.yml`.
+
+Infrastructure:
+
+- [ ] Create the `migrator` and `app` database users and apply the grants (`docs/deploy-notes.md`). Re-run the app grants after every migration that adds a table.
+- [ ] `deploy/docker-compose.yml`: pass `MIGRATE_DATABASE_URL` to the `migrate` service only, and the app user's `DATABASE_URL` to `api`.
+- [ ] Set `TRUST_PROXY` and `WEB_ORIGIN` (https, `console.` domain) on the VPS.
+
+## Phase 1b requirements (from the 1a security review)
+
+- [ ] Every email write and lookup goes through `normalizeEmail` / the shared schemas. `User.email` uses a case- and accent-insensitive collation, so a path that skips normalisation could match the same row through a different rate-limit bucket.
+- [ ] Refresh rotation is atomic: `updateMany({ where: { id, rotatedAt: null } })` inside a transaction, with `count === 0` treated as reuse (revoke the session and audit it). Also check `session.revokedAt` and `session.expiresAt`, and cap the refresh token's `expiresAt` at the session's.
+- [ ] The `__Host-` refresh cookie is sent on every API request (`Path=/`), so never log request headers, cookies or request objects.
+
+## Dependencies
+
+- [ ] Remove the `effect` override from `pnpm-workspace.yaml` when a stable Prisma release depends on effect ≥3.22.x. (Prisma 7.10.1 pins effect 3.20.0, which has GHSA-7589-6fvf-x4pw; the override pins 3.22.6.)

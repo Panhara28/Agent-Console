@@ -15,3 +15,4 @@ test-results/
 next-env.d.ts
 *.pem
 *.key
+apps/api/src/generated/

@@ -21,3 +21,9 @@ blockExoticSubdeps: true
 # likely. Older maintainer backports published without provenance (e.g. eslint-import-resolver-typescript
 # 3.10.1, undici-types 6.21.0) would otherwise be flagged as downgrades.
 trustPolicyIgnoreAfter: 43200
+
+# Security override: Prisma 7.10.1 pins effect 3.20.0 (GHSA-7589-6fvf-x4pw, ReDoS in
+# Schema.TemplateLiteral). Remove when a stable Prisma release depends on effect >= 3.22.x
+# (tracked in docs/follow-ups.md).
+overrides:
+  effect: 3.22.6
