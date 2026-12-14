@@ -7,6 +7,7 @@ export type ActorType = z.infer<typeof ActorTypeSchema>;
 export const AuditActionSchema = z.enum([
   "auth.login",
   "auth.login_failed",
+  "auth.login_rate_limited",
   "auth.logout",
   "auth.refresh",
   "auth.refresh_reuse_detected",
@@ -28,3 +29,23 @@ export const AuditLogEntrySchema = z
   })
   .strict();
 export type AuditLogEntry = z.infer<typeof AuditLogEntrySchema>;
+
+/** Admin audit-log listing: newest first, paged by an id cursor (exclusive). */
+export const AuditLogQuerySchema = z
+  .object({
+    cursor: z
+      .string()
+      .regex(/^[1-9][0-9]{0,17}$/, "must be a positive integer id")
+      .optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  })
+  .strict();
+export type AuditLogQuery = z.infer<typeof AuditLogQuerySchema>;
+
+export const AuditLogPageSchema = z
+  .object({
+    items: z.array(AuditLogEntrySchema),
+    nextCursor: z.string().nullable(),
+  })
+  .strict();
+export type AuditLogPage = z.infer<typeof AuditLogPageSchema>;

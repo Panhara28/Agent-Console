@@ -1,4 +1,9 @@
-import { AuditActionSchema, AuditLogEntrySchema } from "./audit";
+import {
+  AuditActionSchema,
+  AuditLogEntrySchema,
+  AuditLogPageSchema,
+  AuditLogQuerySchema,
+} from "./audit";
 
 describe("audit contracts", () => {
   it("accepts known actions only", () => {
@@ -20,5 +25,40 @@ describe("audit contracts", () => {
     };
     expect(AuditLogEntrySchema.parse(entry)).toEqual(entry);
     expect(AuditLogEntrySchema.safeParse({ ...entry, userAgent: "x" }).success).toBe(false);
+  });
+});
+
+describe("AuditLogQuerySchema", () => {
+  it("defaults the limit to 50 and coerces query strings", () => {
+    expect(AuditLogQuerySchema.parse({})).toEqual({ limit: 50 });
+    expect(AuditLogQuerySchema.parse({ cursor: "42", limit: "10" })).toEqual({
+      cursor: "42",
+      limit: 10,
+    });
+  });
+
+  it.each([
+    { cursor: "abc" },
+    { cursor: "0" },
+    { cursor: "-1" },
+    { cursor: "1".repeat(19) },
+    { limit: "0" },
+    { limit: "101" },
+    { limit: "1.5" },
+    { other: "x" },
+  ])("rejects %p", (query) => {
+    expect(AuditLogQuerySchema.safeParse(query).success).toBe(false);
+  });
+});
+
+describe("AuditLogPageSchema", () => {
+  it("is strict", () => {
+    expect(AuditLogPageSchema.parse({ items: [], nextCursor: null })).toEqual({
+      items: [],
+      nextCursor: null,
+    });
+    expect(AuditLogPageSchema.safeParse({ items: [], nextCursor: null, total: 1 }).success).toBe(
+      false,
+    );
   });
 });

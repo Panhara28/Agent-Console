@@ -1,4 +1,11 @@
-import { LoginRequestSchema, MeResponseSchema, normalizeEmail, RoleSchema } from "./auth";
+import {
+  EmptyBodySchema,
+  LoginRequestSchema,
+  MeResponseSchema,
+  NewPasswordSchema,
+  normalizeEmail,
+  RoleSchema,
+} from "./auth";
 
 describe("normalizeEmail", () => {
   it.each([
@@ -47,5 +54,23 @@ describe("RoleSchema and MeResponseSchema", () => {
       MeResponseSchema.safeParse({ id: "1", email: "a@b.c", role: "viewer", passwordHash: "x" })
         .success,
     ).toBe(false);
+  });
+});
+
+describe("NewPasswordSchema", () => {
+  it.each([
+    [11, false],
+    [12, true],
+    [128, true],
+    [129, false],
+  ])("length %i is accepted: %p", (length, ok) => {
+    expect(NewPasswordSchema.safeParse("x".repeat(length)).success).toBe(ok);
+  });
+});
+
+describe("EmptyBodySchema", () => {
+  it("accepts {} and rejects any field", () => {
+    expect(EmptyBodySchema.parse({})).toEqual({});
+    expect(EmptyBodySchema.safeParse({ token: "x" }).success).toBe(false);
   });
 });

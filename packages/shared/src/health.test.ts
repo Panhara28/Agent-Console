@@ -1,4 +1,4 @@
-import { HealthResponseSchema } from "./health";
+import { HealthResponseSchema, ReadyResponseSchema } from "./health";
 
 describe("HealthResponseSchema", () => {
   it("accepts an ok status", () => {
@@ -11,5 +11,13 @@ describe("HealthResponseSchema", () => {
 
   it("strips unknown keys", () => {
     expect(HealthResponseSchema.parse({ status: "ok", extra: true })).toEqual({ status: "ok" });
+  });
+});
+
+describe("ReadyResponseSchema", () => {
+  it("accepts ok and unavailable only, with no extra details", () => {
+    expect(ReadyResponseSchema.parse({ status: "unavailable" })).toEqual({ status: "unavailable" });
+    expect(ReadyResponseSchema.safeParse({ status: "down" }).success).toBe(false);
+    expect(ReadyResponseSchema.safeParse({ status: "ok", error: "x" }).success).toBe(false);
   });
 });

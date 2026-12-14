@@ -19,6 +19,14 @@ export function normalizeEmail(email: string): string {
 /** Upper bound on password input, so hashing cost can't be abused with huge bodies. */
 export const PASSWORD_MAX_LENGTH = 128;
 
+/** Policy for passwords being set (create-admin now, password change in Phase 1c). */
+export const PASSWORD_MIN_LENGTH = 12;
+export const NewPasswordSchema = z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_LENGTH);
+
+/** Body for state-changing endpoints that take no input (refresh, logout). The client still
+ * sends `{}` as JSON, because the CSRF guard requires application/json. */
+export const EmptyBodySchema = z.object({}).strict();
+
 export const LoginRequestSchema = z
   .object({
     email: z.string().max(320).transform(normalizeEmail).pipe(z.email().max(254)),

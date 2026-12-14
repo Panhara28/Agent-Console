@@ -6,3 +6,12 @@ export const HealthResponseSchema = z.object({
 });
 
 export type HealthResponse = z.infer<typeof HealthResponseSchema>;
+
+/** Response body of the api `GET /ready` endpoint. No details about which dependency failed. */
+export const ReadyResponseSchema = z
+  .object({
+    status: z.enum(["ok", "unavailable"]),
+  })
+  .strict();
+
+export type ReadyResponse = z.infer<typeof ReadyResponseSchema>;
