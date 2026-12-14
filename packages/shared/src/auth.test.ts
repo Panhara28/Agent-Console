@@ -1,4 +1,7 @@
+import { z } from "zod";
 import {
+  ChangePasswordRequestSchema,
+  EmailSchema,
   EmptyBodySchema,
   LoginRequestSchema,
   MeResponseSchema,
@@ -72,5 +75,98 @@ describe("EmptyBodySchema", () => {
   it("accepts {} and rejects any field", () => {
     expect(EmptyBodySchema.parse({})).toEqual({});
     expect(EmptyBodySchema.safeParse({ token: "x" }).success).toBe(false);
+  });
+});
+
+describe("EmailSchema", () => {
+  it.each([
+    ["Admin@Example.com", "admin@example.com"],
+    ["  ＡＤＭＩＮ＠ＥＸＡＭＰＬＥ．ＣＯＭ ", "admin@example.com"],
+    ["first.last+tag@sub.example.org", "first.last+tag@sub.example.org"],
+    ["o'neil_x-y@example.co", "o'neil_x-y@example.co"],
+  ])("accepts %p as %p", (input, expected) => {
+    expect(EmailSchema.parse(input)).toBe(expected);
+  });
+
+  it.each([
+    "admín@example.com", // accented: utf8mb4_unicode_ci would equate it with admin@
+    "admin@exámple.com",
+    "ａｄｍｉｎ@exámple.com",
+    "ad min@example.com",
+    "admin@example",
+    ".admin@example.com",
+    "admin..x@example.com",
+    "not-an-email",
+    `${"a".repeat(250)}@example.com`, // over 254 after normalising
+    "a".repeat(321),
+  ])("rejects %p", (input) => {
+    expect(EmailSchema.safeParse(input).success).toBe(false);
+  });
+
+  it("accepts exactly what zod's default email check accepts on these samples", () => {
+    // Login behaviour must not change by switching to the explicit regex.
+    const samples = [
+      "a@b.co",
+      "a.b@c.de",
+      "a+b@c.de",
+      "a'b@c.de",
+      "a_b@c-d.ef",
+      "-a@b.cd",
+      "a.@b.cd",
+      "a@-b.cd",
+      "a@b.c",
+      "a@b.c1",
+      "a@b..cd",
+      "ä@b.cd",
+    ];
+    for (const sample of samples) {
+      expect([sample, EmailSchema.safeParse(sample).success]).toEqual([
+        sample,
+        z.email().safeParse(sample).success,
+      ]);
+    }
+  });
+
+  it("never echoes the input in error messages", () => {
+    const result = EmailSchema.safeParse("sécret-canary@example.com");
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result.error?.issues)).not.toContain("canary");
+  });
+});
+
+describe("LoginRequestSchema email", () => {
+  it("refuses an accented spelling", () => {
+    expect(
+      LoginRequestSchema.safeParse({ email: "admín@example.com", password: "x" }).success,
+    ).toBe(false);
+  });
+});
+
+describe("ChangePasswordRequestSchema", () => {
+  const valid = { currentPassword: "old", newPassword: "n".repeat(12) };
+
+  it("accepts a current password of any length and a policy-compliant new one", () => {
+    expect(ChangePasswordRequestSchema.parse(valid)).toEqual(valid);
+  });
+
+  it.each([
+    { ...valid, currentPassword: "" },
+    { ...valid, currentPassword: "x".repeat(129) },
+    { ...valid, newPassword: "n".repeat(11) },
+    { ...valid, newPassword: "n".repeat(129) },
+    { currentPassword: "same-password-12", newPassword: "same-password-12" },
+    { ...valid, userId: "someone-else" },
+    { newPassword: valid.newPassword },
+  ])("rejects %p", (body) => {
+    expect(ChangePasswordRequestSchema.safeParse(body).success).toBe(false);
+  });
+
+  it("never echoes either password in error messages", () => {
+    const result = ChangePasswordRequestSchema.safeParse({
+      currentPassword: "canary-current-123",
+      newPassword: "canary-current-123",
+    });
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result.error?.issues)).not.toContain("canary");
   });
 });

@@ -19,7 +19,7 @@ export function normalizeEmail(email: string): string {
 /** Upper bound on password input, so hashing cost can't be abused with huge bodies. */
 export const PASSWORD_MAX_LENGTH = 128;
 
-/** Policy for passwords being set (create-admin now, password change in Phase 1c). */
+/** Policy for passwords being set: create-admin, admin-created users and password change. */
 export const PASSWORD_MIN_LENGTH = 12;
 export const NewPasswordSchema = z.string().min(PASSWORD_MIN_LENGTH).max(PASSWORD_MAX_LENGTH);
 
@@ -27,9 +27,33 @@ export const NewPasswordSchema = z.string().min(PASSWORD_MIN_LENGTH).max(PASSWOR
  * sends `{}` as JSON, because the CSRF guard requires application/json. */
 export const EmptyBodySchema = z.object({}).strict();
 
+/**
+ * Accepted email addresses, after normalizeEmail: ASCII only, written out here rather than
+ * relying on a library default. `User.email` uses utf8mb4_unicode_ci, which treats accented and
+ * unaccented letters as equal; restricting stored and looked-up emails to lowercase ASCII without
+ * spaces makes that collation's equality the same as byte equality, so two different accepted
+ * emails can never reach the same account (pinned by apps/api/test/email-collation.e2e-spec.ts).
+ * Same pattern as zod 4.6's default email regex (with redundant escapes removed), so login accepts exactly what it did before.
+ */
+export const ASCII_EMAIL =
+  /^(?:[A-Za-z0-9_'+-]+\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/;
+export const EMAIL_MAX_LENGTH = 254;
+
+/** An account email: normalised, then checked against ASCII_EMAIL. Messages never echo input. */
+export const EmailSchema = z
+  .string()
+  .max(320, "must be an email address")
+  .transform(normalizeEmail)
+  .pipe(
+    z
+      .string()
+      .max(EMAIL_MAX_LENGTH, "must be an email address")
+      .regex(ASCII_EMAIL, "must be an email address"),
+  );
+
 export const LoginRequestSchema = z
   .object({
-    email: z.string().max(320).transform(normalizeEmail).pipe(z.email().max(254)),
+    email: EmailSchema,
     // No policy checks at login: they'd only tell an attacker which passwords can't exist.
     password: z.string().min(1).max(PASSWORD_MAX_LENGTH),
   })
@@ -44,3 +68,16 @@ export const MeResponseSchema = z
   })
   .strict();
 export type MeResponse = z.infer<typeof MeResponseSchema>;
+
+/** Self password change. The current password gets no policy check (it may predate the policy). */
+export const ChangePasswordRequestSchema = z
+  .object({
+    currentPassword: z.string().min(1).max(PASSWORD_MAX_LENGTH),
+    newPassword: NewPasswordSchema,
+  })
+  .strict()
+  .refine((body) => body.newPassword !== body.currentPassword, {
+    message: "must differ from the current password",
+    path: ["newPassword"],
+  });
+export type ChangePasswordRequest = z.infer<typeof ChangePasswordRequestSchema>;

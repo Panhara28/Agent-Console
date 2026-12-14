@@ -9,6 +9,9 @@ export {
   RoleSchema,
   type Role,
   normalizeEmail,
+  ASCII_EMAIL,
+  EMAIL_MAX_LENGTH,
+  EmailSchema,
   PASSWORD_MIN_LENGTH,
   PASSWORD_MAX_LENGTH,
   NewPasswordSchema,
@@ -17,7 +20,23 @@ export {
   type LoginRequest,
   MeResponseSchema,
   type MeResponse,
+  ChangePasswordRequestSchema,
+  type ChangePasswordRequest,
 } from "./auth";
+export {
+  UserIdParamSchema,
+  UserSummarySchema,
+  type UserSummary,
+  USER_STATUSES,
+  UserListQuerySchema,
+  type UserListQuery,
+  UserPageSchema,
+  type UserPage,
+  CreateUserRequestSchema,
+  type CreateUserRequest,
+  ChangeRoleRequestSchema,
+  type ChangeRoleRequest,
+} from "./users";
 export {
   ActorTypeSchema,
   type ActorType,
