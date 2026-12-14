@@ -223,9 +223,9 @@ export class UsersService {
 
   /**
    * Re-enables an account. It can't remove an admin, but it still takes the active-admin lock
-   * first, in the same order as disable and role change (all User rows in primary-key order), to
-   * re-check that the actor is still an active admin without risking a lock-order deadlock
-   * against those. It never restores revoked sessions: the user has to log in again. Already
+   * first, like disable and role change (index order: role, disabledAt, id), to re-check that
+   * the actor is still an active admin, so it queues behind them instead of locking rows in a
+   * different order. It never restores revoked sessions: the user has to log in again. Already
    * enabled is a 200 with no audit row.
    */
   async enable(id: string, actorId: string, client: ClientInfo): Promise<UserSummary> {

@@ -62,9 +62,11 @@ Done in Phase 1b (see `docs/plans/phase-1b.md`):
 - [x] Index on `User(role, disabledAt)`, so the admin lock no longer scans and locks the whole table (7,089 record locks before, 5 after, with 7,000 users; `admin-lock-scope.e2e-spec.ts`).
 - [ ] **Next priority:** forced password change on first login. Add `mustChangePassword` on admin-created users; until it is changed, sessions are limited to `/auth/me`, `/auth/password` and `/auth/logout`. Schema change.
 - [ ] Binary collation on `User.email` if the app ever accepts non-ASCII (internationalised) email addresses. Until then emails are ASCII only (`EmailSchema`), and `email-collation.e2e-spec.ts` pins that the collation doesn't merge accepted addresses.
-- [ ] From the 1b post-merge review: a separate minimum IPv6 prefix for `TRUST_PROXY` (LOW #2); a forced-deadlock test that Prisma 7 with the MariaDB adapter maps MySQL errors 1213 and 1205 to `P2034` (INFO #3); folding hex IPv4-mapped addresses in the rate limiter (INFO #4).
+- [ ] From the 1b post-merge review: a separate minimum IPv6 prefix for `TRUST_PROXY` (LOW #2); folding hex IPv4-mapped addresses in the rate limiter (INFO #4).
 - [ ] Rate limits on admin endpoints, and auditing denied (403) requests, are out of scope for 1c and not yet planned.
 - [x] **Login racing a disable** (from the 1c security review): login now re-checks `disabledAt` under a row lock in the transaction that creates the session.
+- [x] **Login racing a password change:** login re-checks the password hash under the same row lock and verifies again if it changed.
+- [x] **Deadlock retries** (1b INFO #3): measured that a deadlock inside a raw query reaches Prisma 7 with the MariaDB adapter as `P2010` (driver error 1213), not `P2034`. `retryOnWriteConflict` now retries both, up to 3 tries with jitter (`write-conflict-retry.e2e-spec.ts`). Lock wait timeouts (1205) are not retried.
 
 ## Phase 4 (web)
 
