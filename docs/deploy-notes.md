@@ -68,6 +68,16 @@ unset ADMIN_PASSWORD
 
 It refuses an email that's already used and prints only the new user's id. It creates an admin whenever the email is free, not only the first one, so treat access to the database credentials (which this needs) as admin access. Don't put `ADMIN_PASSWORD` in an env file or compose file.
 
+## User management
+
+**Handing over an initial password.** An admin creates a user with `POST /users` and chooses the initial password. Send it through a channel other than the one that carries the address (a password manager share or a call, not the same email thread), and ask the user to change it at once with `POST /auth/password`. The app doesn't force a change on first login yet (planned: `docs/follow-ups.md`). The password is never written to the audit log or to logs.
+
+**Recovering with no active admin.** The API refuses to remove the last active admin, so this only happens through direct database changes. Create a new admin with the CLI, as in "First admin account" above; it needs only the database credentials. Then re-enable or demote accounts through the API.
+
+**Short lock on the User table.** Changing a role or disabling an account locks every active admin row (`SELECT ... FOR UPDATE`) for the few milliseconds the transaction takes. Without an index on `role` MySQL scans, and so locks, the whole User table for that time, so a login, a password re-hash or a user creation may wait briefly. Admin changes are rare. An index on `User(role, disabledAt)` is the next migration (`docs/follow-ups.md`). The app database user needs UPDATE on `User`, which it already has; `db-privileges.e2e-spec.ts` checks it.
+
+**Password-change limit.** `POST /auth/password` allows 5 attempts per user per 15 minutes, counted in Redis (the same fixed window as login). Someone holding a stolen session can use up the limit and block the real user from changing their password for up to 15 minutes; each lockout is audited once as `user.password_change_failed` with reason `rate_limited`. If Redis is down the endpoint answers 503.
+
 ## Login rate limits and account lockout
 
 Login allows 5 attempts per account (counted on the stored, normalised email) and 20 per client IP in a fixed 15-minute window. Every attempt counts, successful or not, and a successful login then resets the account's counter.
