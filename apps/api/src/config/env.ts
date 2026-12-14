@@ -1,0 +1,104 @@
+import { z } from "zod";
+
+/** Thrown when the environment is invalid. The message lists keys and problems, never values. */
+export class EnvValidationError extends Error {
+  constructor(readonly issues: readonly string[]) {
+    super(`Invalid environment configuration:\n${issues.map((i) => `  - ${i}`).join("\n")}`);
+    this.name = "EnvValidationError";
+  }
+}
+
+const NAMED_PROXY_RANGES = new Set(["loopback", "linklocal", "uniquelocal"]);
+// IPv4/IPv6 address, optionally with a CIDR suffix. Deliberately loose: Express validates the rest.
+const IP_OR_CIDR = /^[0-9a-fA-F:.]+(\/\d{1,3})?$/;
+
+/**
+ * Express "trust proxy": false (default), a hop count, or a comma-separated list of proxy
+ * addresses, CIDRs or named ranges. `true` is refused because it trusts any client-supplied
+ * X-Forwarded-For header, which would let clients spoof their IP in rate limits and audit rows.
+ */
+const trustProxySchema = z
+  .string()
+  .trim()
+  .default("false")
+  .transform((value, ctx): false | number | string[] => {
+    if (value === "false" || value === "") return false;
+    if (/^\d+$/.test(value)) return Number(value);
+    const entries = value.split(",").map((e) => e.trim());
+    const valid = entries.every((e) => NAMED_PROXY_RANGES.has(e) || IP_OR_CIDR.test(e));
+    if (value === "true" || !valid) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "must be false, a hop count, or a comma-separated list of proxy IPs/CIDRs (true is not allowed)",
+      });
+      return z.NEVER;
+    }
+    return entries;
+  });
+
+const webOriginSchema = z
+  .string()
+  .min(1, "is required")
+  .transform((value, ctx): string[] => {
+    const origins = value
+      .split(",")
+      .map((o) => o.trim())
+      .filter(Boolean);
+    for (const origin of origins) {
+      let parsed: URL;
+      try {
+        parsed = new URL(origin);
+      } catch {
+        ctx.addIssue({ code: "custom", message: "every entry must be an absolute origin URL" });
+        return z.NEVER;
+      }
+      if (parsed.origin !== origin) {
+        ctx.addIssue({
+          code: "custom",
+          message:
+            "every entry must be a bare origin (scheme://host[:port], no path or trailing slash)",
+        });
+        return z.NEVER;
+      }
+    }
+    if (origins.length === 0) {
+      ctx.addIssue({ code: "custom", message: "is required" });
+      return z.NEVER;
+    }
+    return origins;
+  });
+
+const envSchema = z
+  .object({
+    NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+    API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+    DATABASE_URL: z
+      .string()
+      .min(1, "is required")
+      .refine((v) => /^(mysql|mariadb):\/\//.test(v), "must be a mysql:// or mariadb:// URL"),
+    WEB_ORIGIN: webOriginSchema,
+    TRUST_PROXY: trustProxySchema,
+  })
+  .superRefine((env, ctx) => {
+    if (env.NODE_ENV === "production" && env.WEB_ORIGIN.some((o) => !o.startsWith("https://"))) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["WEB_ORIGIN"],
+        message: "must use https:// in production",
+      });
+    }
+  });
+
+export type AppConfig = z.infer<typeof envSchema>;
+
+/** Parses and validates the environment once at startup. Fails fast; never echoes values. */
+export function loadEnv(source: NodeJS.ProcessEnv): AppConfig {
+  const result = envSchema.safeParse(source);
+  if (!result.success) {
+    throw new EnvValidationError(
+      result.error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`),
+    );
+  }
+  return result.data;
+}
