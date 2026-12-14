@@ -1,6 +1,11 @@
-// Baseline schema for Phase 0: datasource only, no models yet.
-// The data model and @prisma/client arrive in Phase 1.
-// The connection URL comes from DATABASE_URL (see prisma.config.ts).
+// Prisma 7 client, generated as CommonJS TypeScript into src/generated/prisma (gitignored).
+// The connection URL comes from prisma.config.ts (migrations) and the mariadb adapter (runtime).
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
 
 datasource db {
   provider = "mysql"
