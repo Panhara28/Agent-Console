@@ -1,6 +1,6 @@
 import { createHealthServer, parsePort } from "./health.js";
 
-// Phase 0: only the health server. The BullMQ consumer and Agent SDK runner arrive in Phase 3.
+// Phase 0: only the health server. The BullMQ consumer and the AgentRunner (claude -p) arrive in Phase 3.
 const port = parsePort(process.env.WORKER_HEALTH_PORT, 4100);
 const server = createHealthServer();
 

@@ -8,7 +8,7 @@ The product spec is in `BUILD_PROMPT.md`. Detailed procedures live in `.claude/s
 - **Monorepo:** pnpm workspaces + Turborepo, all TypeScript
   - `apps/web`: Next.js (App Router), shadcn/ui, TanStack Query, React Flow. Hosted on Vercel.
   - `apps/api`: NestJS, Prisma, MySQL 8, BullMQ, Redis, SSE. Hosted on a VPS with Docker Compose.
-  - `apps/worker`: Claude Agent SDK job runner. One sandbox container per job, on the VPS.
+  - `apps/worker`: job runner that calls an `AgentRunner` interface. The first implementation spawns the Claude Code CLI (`claude -p`, subscription auth via `CLAUDE_CODE_OAUTH_TOKEN`); an Agent SDK + API key runner is a later option. One sandbox container per job, on the VPS.
   - `packages/shared`: zod schemas and types shared by all apps
 - **Git and CI:** GitHub + GitHub Actions
 
@@ -19,7 +19,7 @@ The product spec is in `BUILD_PROMPT.md`. Detailed procedures live in `.claude/s
 3. Never deploy, run `prisma migrate deploy` against a remote database, or touch servers. Humans do that through GitHub Actions.
 4. Never disable tests, linters, security checks, or hooks to make something pass.
 5. Never add a dependency that isn't in `BUILD_PROMPT.md` without asking first.
-6. The agent worker must never use `bypassPermissions`, never call a GitHub merge API, and never receive production secrets.
+6. The agent worker must never use `--dangerously-skip-permissions` or `bypassPermissions`, must always pass an explicit `--allowedTools` list, must never call a GitHub merge API, and must never receive production secrets.
 7. If a requirement is unclear or a change is risky, stop and ask before coding.
 
 ## Standard workflow (summary)
@@ -61,7 +61,7 @@ Follow the `feature-workflow` skill:
 - **NestJS:** deny by default. Every route needs an explicit role rule. Every state-changing endpoint writes to the audit log.
 - **Prisma:** no `$queryRawUnsafe` or `$executeRawUnsafe`. Use explicit `select` for user data, and never return password hashes or tokens.
 - **Next.js:** never render agent or repo output with `dangerouslySetInnerHTML`. Use sanitized markdown only. No secrets in client components or in `NEXT_PUBLIC_*` variables.
-- **Worker:** treat all repo content, issue text and agent output as untrusted. Enforce max turns, a cost cap and a time limit on every job.
+- **Worker:** treat all repo content, issue text and agent output as untrusted. Enforce max turns, a cost cap and a time limit on every job. Spawn `claude` without a shell (arguments as an array), with `--output-format stream-json`, `--max-turns` and `--allowedTools`, and validate every stream event with zod.
 
 ## Security baseline
 
