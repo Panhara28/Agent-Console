@@ -4,7 +4,7 @@ import { Public } from "../access/access.decorators";
 
 @Controller("health")
 export class HealthController {
-  // Liveness only. Readiness (/ready, checks DB and Redis) comes in a later phase.
+  // Liveness only: no dependency checks. Readiness is GET /ready (ReadyController).
   @Public()
   @Get()
   check(): HealthResponse {

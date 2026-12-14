@@ -4,6 +4,7 @@ import { AuditModule } from "./audit/audit.module";
 import { ConfigModule } from "./config/config.module";
 import type { AppConfig } from "./config/env";
 import { HealthController } from "./health/health.controller";
+import { ReadyController } from "./health/ready.controller";
 import { PrismaModule } from "./prisma/prisma.module";
 import { RedisModule } from "./redis/redis.module";
 
@@ -21,7 +22,7 @@ export class AppModule {
         AccessModule,
         ...extraImports,
       ],
-      controllers: [HealthController],
+      controllers: [HealthController, ReadyController],
     };
   }
 }
