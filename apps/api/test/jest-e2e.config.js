@@ -1,0 +1,10 @@
+/** @type {import('jest').Config} */
+module.exports = {
+  rootDir: "..",
+  testEnvironment: "node",
+  roots: ["<rootDir>/test"],
+  testRegex: "\\.e2e-spec\\.ts$",
+  transform: { "^.+\\.ts$": ["ts-jest", { tsconfig: "<rootDir>/tsconfig.json" }] },
+  // CI runs e2e tests without building first, so map the shared package to its source.
+  moduleNameMapper: { "^@agent-console/shared$": "<rootDir>/../../packages/shared/src" },
+};
