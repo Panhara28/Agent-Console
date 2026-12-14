@@ -85,7 +85,7 @@ export class AuthService {
           actor: { type: "user", id: user.id },
           action: "auth.login",
           target: { type: "session", id: issued.sessionId },
-          ...(upgradedHash ? { metadata: { passwordRehashed: true } } : {}),
+          ...(upgradedHash ? { metadata: { argon2ParamsUpgraded: true } } : {}),
           ...client,
         },
         tx,

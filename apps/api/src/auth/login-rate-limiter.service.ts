@@ -41,12 +41,61 @@ export class RateLimiterUnavailableError extends Error {
   }
 }
 
+/** Expands an IPv6 address to 8 four-digit groups, or returns null if it isn't one. */
+function ipv6Groups(address: string): string[] | null {
+  const parts = address.split("::");
+  if (parts.length > 2) return null;
+  const toGroups = (part: string | undefined): string[] | null => {
+    if (!part) return [];
+    const groups: string[] = [];
+    for (const piece of part.split(":")) {
+      if (piece.includes(".")) {
+        const octets = piece.split(".").map(Number);
+        if (octets.length !== 4 || octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) {
+          return null;
+        }
+        const [a = 0, b = 0, c = 0, d = 0] = octets;
+        groups.push(((a << 8) | b).toString(16), ((c << 8) | d).toString(16));
+      } else if (/^[0-9a-f]{1,4}$/i.test(piece)) {
+        groups.push(piece);
+      } else {
+        return null;
+      }
+    }
+    return groups;
+  };
+  const head = toGroups(parts[0]);
+  const tail = parts.length === 2 ? toGroups(parts[1]) : [];
+  if (!head || !tail) return null;
+  const missing = 8 - head.length - tail.length;
+  if (parts.length === 2 ? missing < 1 : missing !== 0) return null;
+  return [...head, ...Array<string>(missing).fill("0"), ...tail].map((g) =>
+    g.toLowerCase().padStart(4, "0"),
+  );
+}
+
 /**
- * The email bucket id: SHA-256 of the email after the shared normalizeEmail, so Redis keys never
- * contain an email address and every spelling that normalises to the same address (case,
+ * The per-IP bucket id. IPv4-mapped IPv6 addresses count as their IPv4 address, and other IPv6
+ * addresses are grouped by /64: one customer usually controls a whole /64, so per-address
+ * buckets would give them 2^64 fresh buckets.
+ */
+export function ipBucketId(ip: string | undefined): string {
+  if (!ip) return "unknown";
+  const address = ip.split("%")[0]?.toLowerCase() ?? "";
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(address);
+  if (mapped?.[1]) return mapped[1];
+  if (!address.includes(":")) return address;
+  const groups = ipv6Groups(address);
+  return groups ? `${groups.slice(0, 4).join(":")}::/64` : address;
+}
+
+/**
+ * The email bucket id: SHA-256 of the email after the shared normalizeEmail, so Redis keys don't
+ * contain the address in clear and every spelling that normalises to the same address (case,
  * surrounding spaces, fullwidth and other compatibility forms) shares one bucket. Login passes the
  * stored email when the account exists, so variants the database collation also treats as equal
- * (accents) share the account's bucket too.
+ * (accents) share the account's bucket too. The hash is unsalted, so it hides addresses from a
+ * casual look at Redis but isn't secret: anyone who can read Redis can test guessed addresses.
  */
 export function emailBucketId(email: string): string {
   return createHash("sha256").update(normalizeEmail(email), "utf8").digest("hex");
@@ -69,7 +118,7 @@ export class LoginRateLimiter {
   }
 
   hitIp(ip: string | undefined): Promise<RateLimitResult> {
-    return this.hit(this.key("ip", ip ?? "unknown"), this.options.ipLimit);
+    return this.hit(this.key("ip", ipBucketId(ip)), this.options.ipLimit);
   }
 
   hitEmail(email: string): Promise<RateLimitResult> {

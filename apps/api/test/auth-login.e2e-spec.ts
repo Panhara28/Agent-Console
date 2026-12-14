@@ -174,6 +174,10 @@ describe("POST /auth/login and GET /auth/me (e2e)", () => {
     const user = await prisma.user.findUniqueOrThrow({ where: { id: created.id } });
     expect(user.passwordHash.startsWith("$argon2id$v=19$m=19456,t=2,p=1$")).toBe(true);
     await expect(argon2.verify(user.passwordHash, password)).resolves.toBe(true);
+    const row = await prisma.auditLog.findFirstOrThrow({
+      where: { action: "auth.login", actorId: created.id },
+    });
+    expect(row.metadata).toEqual({ argon2ParamsUpgraded: true });
   });
 
   it("refuses a missing Origin (403), a form body (415), extra fields and oversized passwords (400)", async () => {

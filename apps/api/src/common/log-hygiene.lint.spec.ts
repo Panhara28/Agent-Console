@@ -20,7 +20,7 @@ function lint(code: string): string[] {
 
 const prelude = `
 declare const logger: { log(...a: unknown[]): void; error(...a: unknown[]): void; warn(...a: unknown[]): void };
-declare const req: { headers: Record<string, string>; cookies: Record<string, string>; method: string; url: string };
+declare const req: { headers: Record<string, string>; cookies: Record<string, string>; body: unknown; method: string; url: string };
 declare const res: { statusCode: number };
 declare const request: typeof req;
 export {};
@@ -35,6 +35,12 @@ describe("lint rule: never log requests, headers or cookies", () => {
     "logger.log(req.cookies);",
     "logger.error({ h: req.headers.cookie });",
     "logger.log(`cookie ${request.headers['cookie']}`);",
+    "logger.log(req.body);",
+    "logger.log({ req });",
+    "logger.error('bad', { context: { request } });",
+    "logger.log(JSON.stringify(req));",
+    "logger.log(`request: ${req}`);",
+    "logger.warn([res]);",
   ])(
     "flags %s",
     (statement) => {

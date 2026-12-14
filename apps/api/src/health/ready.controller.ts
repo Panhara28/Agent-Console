@@ -6,6 +6,8 @@ import { PrismaService } from "../prisma/prisma.service";
 import { REDIS_CLIENT } from "../redis/redis.constants";
 
 export const READY_CHECK_TIMEOUT_MS = 2_000;
+/** A result is reused for this long, so a flood of /ready requests can't tie up DB connections. */
+export const READY_CACHE_MS = 1_000;
 
 /** Resolves true if `check` succeeds within the timeout; never throws. */
 export async function passesWithin(check: () => Promise<unknown>, ms: number): Promise<boolean> {
@@ -33,16 +35,25 @@ export class ReadyController {
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
+  private latest: { at: number; ready: Promise<boolean> } | null = null;
+
   @Public()
   @Get()
   async check(): Promise<ReadyResponse> {
-    const [database, cache] = await Promise.all([
-      passesWithin(() => this.prisma.$queryRaw`SELECT 1`, READY_CHECK_TIMEOUT_MS),
-      passesWithin(() => this.redis.ping(), READY_CHECK_TIMEOUT_MS),
-    ]);
-    if (!database || !cache) {
+    if (!(await this.ready())) {
       throw new ServiceUnavailableException({ status: "unavailable" } satisfies ReadyResponse);
     }
     return { status: "ok" };
+  }
+
+  /** One check at a time: concurrent and recent requests share the same result. */
+  private ready(now = Date.now()): Promise<boolean> {
+    if (this.latest && now - this.latest.at < READY_CACHE_MS) return this.latest.ready;
+    const ready = Promise.all([
+      passesWithin(() => this.prisma.$queryRaw`SELECT 1`, READY_CHECK_TIMEOUT_MS),
+      passesWithin(() => this.redis.ping(), READY_CHECK_TIMEOUT_MS),
+    ]).then(([database, cache]) => database && cache);
+    this.latest = { at: now, ready };
+    return ready;
   }
 }

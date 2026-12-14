@@ -30,6 +30,32 @@ describe("ReadyController", () => {
   });
 });
 
+describe("ReadyController caching", () => {
+  it("shares one check between concurrent and recent requests", async () => {
+    const db = jest.fn(ok);
+    const ping = jest.fn(ok);
+    const ready = controller(db, ping);
+    await Promise.all([ready.check(), ready.check(), ready.check()]);
+    await ready.check();
+    expect(db).toHaveBeenCalledTimes(1);
+    expect(ping).toHaveBeenCalledTimes(1);
+  });
+
+  it("checks again once the cached result is older than a second", async () => {
+    jest.useFakeTimers({ now: 0, doNotFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const db = jest.fn(ok);
+      const ready = controller(db, ok);
+      await ready.check();
+      jest.setSystemTime(1_001);
+      await ready.check();
+      expect(db).toHaveBeenCalledTimes(2);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
 describe("passesWithin", () => {
   it("returns false when the check is too slow", async () => {
     const slow = () => new Promise((resolve) => setTimeout(resolve, 200));

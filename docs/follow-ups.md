@@ -55,6 +55,11 @@ Done in Phase 1b (see `docs/plans/phase-1b.md`):
 - [x] Refresh rotation is atomic: `updateMany({ where: { id, rotatedAt: null } })` inside a transaction, with `count === 0` treated as reuse (revoke the session and audit it). Also check `session.revokedAt` and `session.expiresAt`, and cap the refresh token's `expiresAt` at the session's.
 - [x] The `__Host-` refresh cookie is sent on every API request (`Path=/`), so never log request headers, cookies or request objects. (ESLint rule plus the log-hygiene canary e2e test.)
 
+## Phase 1c (user management)
+
+- [ ] **Sessions per user.** Logging in again doesn't revoke the browser's previous session, and there is no cap on sessions per user (low risk: tokens are server-generated, so there's no session fixation). Add a "my sessions" list with revoke and revoke-all, and revoke the session from the presented cookies on login. (1b security review #9.)
+- [ ] Changing your own password requires the current password and revokes your other sessions; nobody can change their own role (approved plan).
+
 ## Phase 4 (web)
 
 - [ ] **Single-flight refresh across tabs with the Web Locks API.** Refresh-token reuse detection revokes the whole session, so two tabs refreshing with the same token at once would log the user out. Wrap the refresh call in `navigator.locks.request("ac-refresh", …)`; inside the lock, first retry the original request (another tab may already have refreshed, and the new cookies are shared), and only call `POST /auth/refresh` if it still gets 401. Within one tab, share a single in-flight refresh promise.

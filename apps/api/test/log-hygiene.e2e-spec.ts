@@ -141,6 +141,17 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
         .send(`{"email":"a@b.co","password":"${canaryPassword}"`) // malformed JSON
         .expect(400),
     );
+    // V8 quotes the characters just before an unexpected token: here, the end of the password
+    // (the canary).
+    const parseError = keep(
+      await http()
+        .post("/auth/login")
+        .set("Origin", TEST_ORIGIN)
+        .set("Content-Type", "application/json")
+        .send(`{"email":"a@b.co","password":"pw-ending-in-${CANARY}","x":y}`)
+        .expect(400),
+    );
+    expect(parseError.body).toEqual({ statusCode: 400, message: "Malformed request body" });
     keep(
       await http()
         .post("/auth/login")
