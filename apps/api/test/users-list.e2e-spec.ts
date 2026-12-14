@@ -73,21 +73,23 @@ describe("GET /users (e2e)", () => {
   });
 
   it("pages in id order with an exclusive cursor and no repeats", async () => {
-    for (let i = 0; i < 3; i++) await userWithPassword(prisma, { role: "viewer" });
-    const seen: string[] = [];
-    let cursor: string | null = null;
-    let pages = 0;
-    do {
-      const res = await list(`?limit=2${cursor ? `&cursor=${cursor}` : ""}`).expect(200);
-      const page: UserPage = UserPageSchema.parse(res.body);
-      expect(page.items.length).toBeLessThanOrEqual(2);
-      seen.push(...page.items.map((i) => i.id));
-      cursor = page.nextCursor;
-      pages++;
-    } while (cursor && pages < 1000);
-    expect(new Set(seen).size).toBe(seen.length);
-    expect([...seen].sort()).toEqual(seen);
-    expect(pages).toBeGreaterThan(1);
+    // The test database accumulates users, so page through just the ones created here: start
+    // from the first of them (the cursor is exclusive) and expect the next four in order.
+    const created: string[] = [];
+    for (let i = 0; i < 5; i++) created.push((await userWithPassword(prisma)).id);
+    created.sort();
+    const [first, ...rest] = created as [string, ...string[]];
+
+    const page1 = UserPageSchema.parse((await list(`?limit=2&cursor=${first}`).expect(200)).body);
+    expect(page1.items.map((i) => i.id)).toEqual(rest.slice(0, 2));
+    expect(page1.nextCursor).toBe(rest[1]);
+
+    const page2 = UserPageSchema.parse(
+      (await list(`?limit=2&cursor=${page1.nextCursor}`).expect(200)).body,
+    );
+    expect(page2.items.map((i) => i.id)).toEqual(rest.slice(2, 4));
+    expect(page2.nextCursor).toBeNull();
+    expect(page1.items.map((i) => i.id)).not.toContain(first);
   });
 
   it("rejects a bad cursor, limit, role, status or unknown parameter with 400", async () => {
