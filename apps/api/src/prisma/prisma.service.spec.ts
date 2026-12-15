@@ -1,4 +1,12 @@
-import { PrismaService, toMariaDbUrl } from "./prisma.service";
+import {
+  LOCK_WAIT_TIMEOUT_SECONDS,
+  PrismaService,
+  TRANSACTION_OPTIONS,
+  toMariaDbUrl,
+} from "./prisma.service";
+
+const sessionVariables = (url: string): unknown =>
+  JSON.parse(new URL(url).searchParams.get("sessionVariables") ?? "null");
 
 describe("toMariaDbUrl", () => {
   it("converts mysql:// to mariadb:// and allows public key retrieval", () => {
@@ -40,6 +48,47 @@ describe("toMariaDbUrl", () => {
       expect(String(err)).not.toContain("secret");
     }
   });
+});
+
+describe("lock wait timeout", () => {
+  it("is a few seconds and ends before the transaction timeout", () => {
+    expect(LOCK_WAIT_TIMEOUT_SECONDS).toBeGreaterThanOrEqual(1);
+    expect(LOCK_WAIT_TIMEOUT_SECONDS).toBeLessThanOrEqual(5);
+    expect(LOCK_WAIT_TIMEOUT_SECONDS * 1000).toBeLessThan(TRANSACTION_OPTIONS.timeout);
+  });
+
+  it("is set on every connection through sessionVariables", () => {
+    expect(sessionVariables(toMariaDbUrl("mysql://app:pw@127.0.0.1:3306/x"))).toEqual({
+      innodb_lock_wait_timeout: LOCK_WAIT_TIMEOUT_SECONDS,
+    });
+  });
+
+  it("keeps other session variables from DATABASE_URL but overrides the lock wait", () => {
+    const vars = encodeURIComponent(
+      JSON.stringify({ innodb_lock_wait_timeout: 50, sql_mode: "STRICT_ALL_TABLES" }),
+    );
+    expect(
+      sessionVariables(toMariaDbUrl(`mysql://app:pw@db:3306/x?sessionVariables=${vars}`)),
+    ).toEqual({
+      innodb_lock_wait_timeout: LOCK_WAIT_TIMEOUT_SECONDS,
+      sql_mode: "STRICT_ALL_TABLES",
+    });
+  });
+
+  it.each(["not-json", "[1]", "5"])(
+    "rejects sessionVariables that aren't a JSON object (%p) without echoing the URL",
+    (value) => {
+      const url = `mysql://app:secret@db:3306/x?sessionVariables=${encodeURIComponent(value)}`;
+      expect(() => toMariaDbUrl(url)).toThrow(
+        "DATABASE_URL sessionVariables must be a JSON object",
+      );
+      try {
+        toMariaDbUrl(url);
+      } catch (err) {
+        expect(String(err)).not.toContain("secret");
+      }
+    },
+  );
 });
 
 describe("PrismaService", () => {
