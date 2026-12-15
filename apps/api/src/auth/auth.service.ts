@@ -71,15 +71,7 @@ export class AuthService {
 
     if (!user || !passwordOk || user.disabledAt !== null) {
       const reason = !user ? "unknown_account" : !passwordOk ? "bad_password" : "disabled";
-      await this.audit.record({
-        actor: { type: "anonymous" },
-        action: "auth.login_failed",
-        // Nothing about an unknown email is stored, not even a hash.
-        ...(user ? { target: { type: "user", id: user.id } } : {}),
-        metadata: { reason },
-        ...client,
-      });
-      return { kind: "invalid" };
+      return this.loginFailed(reason, client, user?.id);
     }
 
     // Hash outside the transaction: argon2 takes tens of milliseconds.
@@ -88,7 +80,26 @@ export class AuthService {
       : null;
 
     const tokens = await this.prisma.$transaction(async (tx) => {
-      if (upgradedHash) {
+      // Since the checks above (argon2 runs in between), an admin may have disabled the account,
+      // or the owner may have changed the password (which revokes every session). Lock the
+      // user's row and re-check both, so a disable or password change either commits first (and
+      // login fails as it would have) or waits for this transaction and then revokes the session
+      // it creates. Without this, the new session would survive the disable (and come back on
+      // re-enable) or the password change. FOR UPDATE rather than FOR SHARE: the rehash below
+      // writes this row, and upgrading a shared lock while another writer waits would deadlock.
+      const current = await tx.$queryRaw<{ disabledAt: Date | null; passwordHash: string }[]>`
+        SELECT disabledAt, passwordHash FROM \`User\` WHERE id = ${user.id} FOR UPDATE`;
+      const row = current[0];
+      if (!row || row.disabledAt !== null) return "disabled" as const;
+      // The hash changed after it was verified: a password change, or another login of the same
+      // user upgrading the hash (same password, new string). Verify against the current hash;
+      // only the current password passes. Rare, so the argon2 work under the row lock is fine.
+      const hashChanged = row.passwordHash !== user.passwordHash;
+      if (hashChanged && !(await this.passwords.verify(row.passwordHash, input.password))) {
+        return "bad_password" as const;
+      }
+      // Never overwrite a hash someone else wrote meanwhile; a later login upgrades it if needed.
+      if (upgradedHash && !hashChanged) {
         await tx.user.update({ where: { id: user.id }, data: { passwordHash: upgradedHash } });
       }
       const issued = await createSession(tx, user.id, client, now);
@@ -97,13 +108,16 @@ export class AuthService {
           actor: { type: "user", id: user.id },
           action: "auth.login",
           target: { type: "session", id: issued.sessionId },
-          ...(upgradedHash ? { metadata: { argon2ParamsUpgraded: true } } : {}),
+          ...(upgradedHash && !hashChanged ? { metadata: { argon2ParamsUpgraded: true } } : {}),
           ...client,
         },
         tx,
       );
       return issued.tokens;
     });
+    if (tokens === "disabled" || tokens === "bad_password") {
+      return this.loginFailed(tokens, client, user.id);
+    }
 
     await this.limiter.resetEmail(user.email);
     return { kind: "ok", user: { id: user.id, email: user.email, role: user.role }, tokens };
@@ -367,6 +381,23 @@ export class AuthService {
 
     await this.limiter.resetPasswordChange(userId);
     return { kind: "ok", tokens };
+  }
+
+  /** The single failure path: the same 401 for every reason, audited with the reason only. */
+  private async loginFailed(
+    reason: "unknown_account" | "bad_password" | "disabled",
+    client: ClientInfo,
+    userId?: string,
+  ): Promise<LoginOutcome> {
+    await this.audit.record({
+      actor: { type: "anonymous" },
+      action: "auth.login_failed",
+      // Nothing about an unknown email is stored, not even a hash.
+      ...(userId ? { target: { type: "user", id: userId } } : {}),
+      metadata: { reason },
+      ...client,
+    });
+    return { kind: "invalid" };
   }
 
   private async rateLimited(

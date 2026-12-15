@@ -12,10 +12,26 @@ export interface LockedUser {
 
 /**
  * Locks every active admin row (`FOR UPDATE`) and returns their ids. It must be the first
- * statement of an interactive transaction. Without an index on `role`, InnoDB scans the clustered
- * index and locks rows in primary-key order, so concurrent transactions queue behind each other
- * instead of deadlocking. `FOR UPDATE` is a current read: after waiting, it sees what the other
- * transaction committed. Tagged template with constants only, never an Unsafe variant.
+ * statement of an interactive transaction.
+ *
+ * Scope: it uses the `User(role, disabledAt)` index, so InnoDB locks the active admins' rows, their
+ * index entries, and the gaps at both ends of that index range, not the whole table (pinned by
+ * test/admin-lock-scope.e2e-spec.ts). `role` is an ENUM, stored in the index by its position
+ * (viewer < operator < approver < admin), and NULL `disabledAt` sorts first, so the gap below the
+ * range borders the index entry just below (admin, NULL): the highest-dated disabled approver if
+ * there is one, otherwise the last active approver. A change that lands in that gap (for example
+ * creating or enabling an approver when no approver is disabled) may wait the few milliseconds
+ * the lock is held. On a very small table the optimizer may still choose a
+ * full scan and lock every row, as before the index; that is just as correct, only wider.
+ *
+ * Order and deadlocks: every caller takes these locks first, in index order, so concurrent admin
+ * changes normally queue. A holder that then promotes or re-enables an account whose id sorts
+ * before the first active admin inserts into the gap a waiter is queued on, and InnoDB breaks
+ * that deadlock by rolling one back (1213); callers wrap the transaction in retryOnWriteConflict,
+ * which runs it again (test/write-conflict-retry.e2e-spec.ts).
+ *
+ * `FOR UPDATE` is a current read: after waiting, it sees what the other transaction committed.
+ * Tagged template with constants only, never an Unsafe variant.
  */
 export async function lockActiveAdmins(tx: Prisma.TransactionClient): Promise<string[]> {
   const rows = await tx.$queryRaw<{ id: string }[]>`
