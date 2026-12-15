@@ -90,15 +90,20 @@ It refuses an email that's already used and prints only the new user's id. It cr
 
 **Configuration.** `GITHUB_WEBHOOK_SECRET` goes to the `api` service only, never to the worker or the web app. Production refuses to start without one of at least 32 characters; generate it with `openssl rand -hex 32` and paste the same value into the App's settings. Split the shared `.env` in `deploy/docker-compose.yml` first (see `docs/follow-ups.md`), because today every service receives the whole file.
 
-**First deploy (migration `github_integration`).** It only creates five new tables, so it can run while the old version serves traffic. Order: keep the App's webhook **inactive**, run the migration, **re-run the app user's grants** (see "Database users"), deploy, then activate the webhook. Without the grants every webhook for a connected repository answers 500 ("command denied").
+**First deploy (migration `github_integration`).** It only creates five new tables, so it can run while the old version serves traffic. `deploy.sh` runs the migration and restarts the API in one go, so the order is:
 
-**Failed deliveries.** GitHub doesn't retry on its own. After an outage or a 5xx, open the App's settings, Advanced, Recent Deliveries, and redeliver the failed ones (GitHub keeps them for a few days). Redelivering is always safe: a processed delivery answers `duplicate`, and an older event never overwrites newer state. During a rollback to a version without this endpoint, webhooks get 404; redeliver them afterwards.
+1. Split the env files and set `GITHUB_WEBHOOK_SECRET` for `api`. Without it the new version refuses to start and the deploy fails.
+2. Keep the App's webhook **inactive**, and deploy.
+3. **Re-run the app user's grants** (see "Database users"). Until then every webhook for a connected repository answers 500 ("command denied"); the rest of the API is unaffected.
+4. Activate the webhook.
 
-**Reverse proxy.** Anyone can reach this path, and the API has to read the whole body (up to 1 MB) before it can check the signature. Limit the request rate and the body size (1 MB) for `/webhooks/github` at the proxy. The proxy must pass the body through unchanged: anything that rewrites or decompresses it breaks the signature.
+**Failed deliveries.** GitHub doesn't retry on its own. After an outage or a 5xx, open the App's settings, Advanced, Recent Deliveries, and redeliver the failed ones, oldest first (GitHub keeps them for a few days). A delivery that was already processed answers `duplicate`, and an event older than the stored state isn't applied. One exception: pull request timestamps have one-second precision, so redelivering an event from the same second as a newer one can put a PR back to the older state until its next event. During a rollback to a version without this endpoint, webhooks get 404; redeliver them afterwards.
+
+**Reverse proxy.** Anyone can reach this path, and the API has to read the whole body (up to 1 MB) before it can check the signature. Limit the body size (1 MB) and the request rate for `/webhooks/github` at the proxy, with two rates: a generous one for GitHub's `hooks` ranges (`https://api.github.com/meta`) and a strict one for everyone else. GitHub doesn't retry a 429, so a limit that is too tight loses events: alert on 429s from those ranges and redeliver what was dropped. Being in GitHub's ranges proves nothing by itself, because anyone can point their own repository's webhook here; only the signature does. The proxy must pass the body through unchanged: anything that rewrites or decompresses it breaks the signature.
 
 **Refused signatures** log `Refused <n> webhook(s) with an invalid signature` at most once a minute and aren't audited. A steady stream means a wrong secret on one side, or someone probing.
 
-**Changing the secret.** The API accepts one secret at a time. Set the new value on the API and in the App's settings as close together as possible, then redeliver whatever failed in between with 401 (zero-downtime rotation is a follow-up).
+**Changing the secret.** The API accepts one secret at a time. Set the new value on the API and in the App's settings as close together as possible, while the repositories are quiet. Deliveries in between get 401. Whether redelivering them helps depends on GitHub signing the redelivery with the new secret, which we haven't confirmed yet (check 9 in `docs/github-app-smoke-test.md`); if it doesn't, the state catches up with each item's next event. Zero-downtime rotation is a follow-up.
 
 ## Login rate limits and account lockout
 

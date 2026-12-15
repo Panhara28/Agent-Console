@@ -145,7 +145,7 @@ If the database is busy (a row lock held for more than 3 s, an expired transacti
 
 - `POST /webhooks/github` receives the GitHub App's webhooks. It has no session: the `X-Hub-Signature-256` HMAC (`GITHUB_WEBHOOK_SECRET`) is checked in constant time before anything parses the body. Bad signature: 401. Over 1 MB: 413. Compressed: 415. No secret configured: 503 (the API refuses to start without one in production).
 - It answers `{"status": "processed" | "duplicate" | "ignored"}`. Deliveries are unique by delivery id **and** body hash, because GitHub's signature doesn't cover the delivery id. Events for repositories that aren't connected, or that are disabled, are ignored and leave no trace.
-- Handled events: `pull_request`, `workflow_run`, `check_suite` (CI apps other than GitHub Actions) and `deployment_status`. Older events never overwrite newer state.
+- Handled events: `pull_request`, `workflow_run`, `check_suite` (CI apps other than GitHub Actions) and `deployment_status`. An event older than the stored state is not applied (GitHub's pull request timestamps have one-second precision, so two events from the same second can't be ordered).
 - `@SkipCsrf()` is only allowed on a handler that also carries `@UseGuards(WebhookSignatureGuard)`; a unit test fails the build otherwise.
 - Test fixtures are real GitHub payloads (`apps/api/test/fixtures/github`). To try it with a real App, see `docs/github-app-smoke-test.md`.
 
