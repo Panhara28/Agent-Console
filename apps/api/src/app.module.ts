@@ -1,7 +1,9 @@
 import { type DynamicModule, Module, type Type } from "@nestjs/common";
+import { APP_FILTER } from "@nestjs/core";
 import { AccessModule } from "./access/access.module";
 import { AuditModule } from "./audit/audit.module";
 import { AuthModule } from "./auth/auth.module";
+import { DatabaseBusyFilter } from "./common/database-busy.filter";
 import { ConfigModule } from "./config/config.module";
 import type { AppConfig } from "./config/env";
 import { HealthController } from "./health/health.controller";
@@ -27,6 +29,8 @@ export class AppModule {
         ...extraImports,
       ],
       controllers: [HealthController, ReadyController],
+      // Temporary database contention answers 503 with Retry-After, never 500.
+      providers: [{ provide: APP_FILTER, useClass: DatabaseBusyFilter }],
     };
   }
 }
