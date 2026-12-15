@@ -2,6 +2,16 @@ import { Prisma } from "../generated/prisma/client";
 
 /** MySQL ER_LOCK_DEADLOCK: InnoDB rolled this transaction back to break a deadlock. */
 const MYSQL_DEADLOCK = "1213";
+/** MySQL ER_LOCK_WAIT_TIMEOUT: a statement waited innodb_lock_wait_timeout for a row lock. */
+const MYSQL_LOCK_WAIT_TIMEOUT = "1205";
+
+/** The MySQL error number behind a Prisma error raised by the MariaDB driver adapter, if any. */
+function mysqlErrorCode(err: Prisma.PrismaClientKnownRequestError): string | undefined {
+  const meta = err.meta as
+    { driverAdapterError?: { cause?: { originalCode?: unknown } } } | undefined;
+  const code = meta?.driverAdapterError?.cause?.originalCode;
+  return code === undefined || code === null ? undefined : String(code);
+}
 
 export interface WriteConflictRetryOptions {
   /** Total tries, including the first. */
@@ -33,9 +43,38 @@ export function isRetryableWriteConflict(err: unknown): boolean {
   if (!(err instanceof Prisma.PrismaClientKnownRequestError)) return false;
   if (err.code === "P2034") return true;
   if (err.code !== "P2010") return false;
-  const meta = err.meta as
-    { driverAdapterError?: { cause?: { originalCode?: unknown } } } | undefined;
-  return String(meta?.driverAdapterError?.cause?.originalCode ?? "") === MYSQL_DEADLOCK;
+  return mysqlErrorCode(err) === MYSQL_DEADLOCK;
+}
+
+/**
+ * True when a statement gave up waiting for a row lock (MySQL 1205, after
+ * LOCK_WAIT_TIMEOUT_SECONDS). Detected from the driver's error number, because Prisma wraps it
+ * differently: P2010 from a raw query, P2039 from a model query (both measured). Never retried:
+ * the transaction holding the lock is still running.
+ */
+export function isLockWaitTimeout(err: unknown): boolean {
+  return (
+    err instanceof Prisma.PrismaClientKnownRequestError &&
+    mysqlErrorCode(err) === MYSQL_LOCK_WAIT_TIMEOUT
+  );
+}
+
+/**
+ * True for Prisma's P2028: the interactive transaction ran past its timeout, or no pool
+ * connection was free within maxWait (TRANSACTION_OPTIONS). Never retried.
+ */
+export function isTransactionExpired(err: unknown): boolean {
+  return err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2028";
+}
+
+/**
+ * Temporary database contention that the client may retry later (503 with Retry-After, see
+ * DatabaseBusyFilter): a lock wait timeout, an expired transaction, or a deadlock / write
+ * conflict that is still failing when it leaves the service (all retryOnWriteConflict attempts
+ * used, or a path that doesn't retry).
+ */
+export function isDatabaseBusy(err: unknown): boolean {
+  return isLockWaitTimeout(err) || isTransactionExpired(err) || isRetryableWriteConflict(err);
 }
 
 /**
