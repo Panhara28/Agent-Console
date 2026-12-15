@@ -130,7 +130,13 @@ export function sessionCookieHeader(res: { headers: Record<string, unknown> }): 
 /** A user with a real argon2id password hash (as create-admin or login would make it). */
 export async function userWithPassword(
   prisma: PrismaService,
-  options: { role?: Role; password?: string; email?: string; disabled?: boolean } = {},
+  options: {
+    role?: Role;
+    password?: string;
+    email?: string;
+    disabled?: boolean;
+    mustChangePassword?: boolean;
+  } = {},
 ): Promise<{ id: string; email: string; password: string }> {
   const password = options.password ?? `pw-${randomUUID()}`;
   const email = options.email ?? uniqueEmail();
@@ -140,6 +146,7 @@ export async function userWithPassword(
       passwordHash: await new PasswordService().hash(password),
       role: options.role ?? "viewer",
       disabledAt: options.disabled ? new Date() : null,
+      mustChangePassword: options.mustChangePassword ?? false,
     },
     select: { id: true },
   });
@@ -157,7 +164,12 @@ export function uniqueEmail(): string {
 export async function signedInUser(
   prisma: PrismaService,
   role: Role,
-  options: { disabled?: boolean; accessExpired?: boolean; revoked?: boolean } = {},
+  options: {
+    disabled?: boolean;
+    accessExpired?: boolean;
+    revoked?: boolean;
+    mustChangePassword?: boolean;
+  } = {},
 ): Promise<{ userId: string; cookie: string }> {
   const now = Date.now();
   const token = generateToken();
@@ -167,6 +179,7 @@ export async function signedInUser(
       passwordHash: "not-a-real-hash",
       role,
       disabledAt: options.disabled ? new Date(now) : null,
+      mustChangePassword: options.mustChangePassword ?? false,
       sessions: {
         create: {
           accessTokenHash: hashToken(token),

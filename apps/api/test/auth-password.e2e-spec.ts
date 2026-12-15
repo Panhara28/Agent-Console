@@ -135,7 +135,11 @@ describe("POST /auth/password (e2e)", () => {
     ).toBe(2);
 
     expect(await auditRows(user.id, "user.password_changed")).toEqual([
-      { actorType: "user", actorId: user.id, metadata: { sessionsRevoked: 2 } },
+      {
+        actorType: "user",
+        actorId: user.id,
+        metadata: { sessionsRevoked: 2, changeRequired: false },
+      },
     ]);
     await postJson(app, "/auth/login", { email: user.email, password: user.password }).expect(401);
     await postJson(app, "/auth/login", { email: user.email, password: fresh }).expect(200);
@@ -264,5 +268,135 @@ describe("POST /auth/password (e2e)", () => {
     expect(await prisma.session.count({ where: { userId: user.id } })).toBe(sessionsBefore);
     expect(await prisma.session.count({ where: { userId: user.id, revokedAt: null } })).toBe(0);
     expect(await auditRows(user.id, "user.password_changed")).toEqual([]);
+  });
+
+  describe("with a pending password change", () => {
+    async function flaggedSignedIn(role: "viewer" | "admin" = "viewer") {
+      const user = await userWithPassword(prisma, { role, mustChangePassword: true });
+      const login = await postJson(app, "/auth/login", {
+        email: user.email,
+        password: user.password,
+      }).expect(200);
+      return { ...user, cookie: sessionCookieHeader(login) };
+    }
+    const flagOf = async (id: string) =>
+      (await prisma.user.findUniqueOrThrow({ where: { id }, select: { mustChangePassword: true } }))
+        .mustChangePassword;
+
+    it("clears the flag, rotates sessions and audits changeRequired: true", async () => {
+      const user = await flaggedSignedIn("admin");
+      const fresh = newPassword();
+      const res = await change(user.cookie, {
+        currentPassword: user.password,
+        newPassword: fresh,
+      }).expect(204);
+      expect(await flagOf(user.id)).toBe(false);
+      expect(await auditRows(user.id, "user.password_changed")).toEqual([
+        {
+          actorType: "user",
+          actorId: user.id,
+          metadata: { sessionsRevoked: 1, changeRequired: true },
+        },
+      ]);
+      await http().get("/auth/me").set("Cookie", user.cookie).expect(401);
+      const me = await http().get("/auth/me").set("Cookie", sessionCookieHeader(res)).expect(200);
+      expect(me.body.mustChangePassword).toBe(false);
+      const relogin = await postJson(app, "/auth/login", {
+        email: user.email,
+        password: fresh,
+      }).expect(200);
+      expect(relogin.body.mustChangePassword).toBe(false);
+    });
+
+    it("keeps the flag after a wrong current password and after a 400", async () => {
+      const user = await flaggedSignedIn();
+      await change(user.cookie, {
+        currentPassword: "not-the-password",
+        newPassword: newPassword(),
+      }).expect(403);
+      await change(user.cookie, {
+        currentPassword: user.password,
+        newPassword: user.password,
+      }).expect(400);
+      await change(user.cookie, { currentPassword: user.password, newPassword: "short" }).expect(
+        400,
+      );
+      expect(await flagOf(user.id)).toBe(true);
+      expect(await auditRows(user.id, "user.password_changed")).toEqual([]);
+      const me = await http().get("/auth/me").set("Cookie", user.cookie).expect(200);
+      expect(me.body.mustChangePassword).toBe(true);
+    });
+
+    it("keeps the flag when rate limited", async () => {
+      const user = await flaggedSignedIn();
+      for (let i = 0; i < 5; i++) {
+        await change(user.cookie, {
+          currentPassword: `wrong-${i}`,
+          newPassword: newPassword(),
+        }).expect(403);
+      }
+      await change(user.cookie, {
+        currentPassword: user.password,
+        newPassword: newPassword(),
+      }).expect(429);
+      expect(await flagOf(user.id)).toBe(true);
+    });
+
+    it("keeps the flag for the request that loses a concurrent change, and clears it for the winner", async () => {
+      const user = await flaggedSignedIn();
+      const service = app.get(AuthService);
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let locked!: () => void;
+      const lockTaken = new Promise<void>((resolve) => (locked = resolve));
+      const holder = prisma.$transaction(
+        async (tx) => {
+          await tx.$queryRaw`SELECT id FROM \`User\` WHERE id = ${user.id} FOR UPDATE`;
+          locked();
+          await held;
+        },
+        { timeout: 20_000 },
+      );
+      await lockTaken;
+      const attempts = [newPassword(), newPassword()].map((fresh) =>
+        service.changePassword(user.id, { currentPassword: user.password, newPassword: fresh }, {}),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      release();
+      await holder;
+      const outcomes = (await Promise.all(attempts)).map((o) => o.kind).sort();
+      expect(outcomes).toEqual(["conflict", "ok"]);
+      // Exactly one change committed, and it is the one that cleared the flag.
+      expect(await flagOf(user.id)).toBe(false);
+      expect(await auditRows(user.id, "user.password_changed")).toEqual([
+        expect.objectContaining({ metadata: { sessionsRevoked: 1, changeRequired: true } }),
+      ]);
+    });
+
+    it("keeps the flag when the account is disabled while the new password is hashed", async () => {
+      const user = await flaggedSignedIn();
+      const realHash = PasswordService.prototype.hash;
+      const spy = jest.spyOn(PasswordService.prototype, "hash").mockImplementation(async function (
+        this: PasswordService,
+        password: string,
+      ) {
+        await prisma.user.update({ where: { id: user.id }, data: { disabledAt: new Date() } });
+        return realHash.call(this, password);
+      });
+      let outcome;
+      try {
+        outcome = await app
+          .get(AuthService)
+          .changePassword(
+            user.id,
+            { currentPassword: user.password, newPassword: newPassword() },
+            {},
+          );
+      } finally {
+        spy.mockRestore();
+      }
+      expect(outcome).toEqual({ kind: "invalid" });
+      expect(await flagOf(user.id)).toBe(true);
+    });
   });
 });

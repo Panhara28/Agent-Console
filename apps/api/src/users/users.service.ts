@@ -88,7 +88,8 @@ export class UsersService {
           // The actor may have been demoted or disabled while the password was hashed.
           await assertActorIsActiveAdmin(tx, actorId);
           const user = await tx.user.create({
-            data: { email: input.email, passwordHash, role: input.role },
+            // The admin knows this password, so the user must replace it before doing anything else.
+            data: { email: input.email, passwordHash, role: input.role, mustChangePassword: true },
             select: USER_SUMMARY_SELECT,
           });
           await this.audit.record(
@@ -96,7 +97,7 @@ export class UsersService {
               actor: { type: "user", id: actorId },
               action: "user.created",
               target: { type: "user", id: user.id },
-              metadata: { role: user.role },
+              metadata: { role: user.role, changeRequired: true },
               ...client,
             },
             tx,

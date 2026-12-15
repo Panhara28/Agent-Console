@@ -3,7 +3,12 @@ import { METHOD_METADATA, PATH_METADATA, ROUTE_ARGS_METADATA } from "@nestjs/com
 import { RouteParamtypes } from "@nestjs/common/enums/route-paramtypes.enum";
 import { DiscoveryService, MetadataScanner, Reflector } from "@nestjs/core";
 import { ZodValidationPipe } from "../common/zod-validation.pipe";
-import { ACCESS_RULE, type AccessRule, AUDITED_ACTION } from "./access.decorators";
+import {
+  ACCESS_RULE,
+  ALLOW_PENDING_PASSWORD_CHANGE,
+  type AccessRule,
+  AUDITED_ACTION,
+} from "./access.decorators";
 
 /** Everything except these can change state (including @All() and less common verbs). */
 const SAFE = new Set([RequestMethod.GET, RequestMethod.HEAD, RequestMethod.OPTIONS]);
@@ -38,6 +43,71 @@ function unvalidatedInputs(controller: object, method: string): string[] {
   return problems;
 }
 
+export interface RouteInfo {
+  /** "ControllerName.handlerName". */
+  route: string;
+  method: RequestMethod;
+  /** Controller path plus handler path, with a leading slash; params stay as ":id". */
+  path: string;
+  /** The effective rule (handler first, then class), or undefined when there is none. */
+  rule: AccessRule | undefined;
+  /** @AllowPendingPasswordChange() on the handler. */
+  allowsPendingPasswordChange: boolean;
+  /** The same marker on the controller class, which is never allowed. */
+  classAllowsPendingPasswordChange: boolean;
+  controller: object;
+  /** The action named by @Audited, if any. */
+  auditedAction: unknown;
+  handlerName: string;
+  classRule: AccessRule | undefined;
+}
+
+function joinPath(...parts: unknown[]): string {
+  const segments = parts
+    .map((part) => (Array.isArray(part) ? part[0] : part))
+    .filter((part): part is string => typeof part === "string")
+    .flatMap((part) => part.split("/"))
+    .filter((segment) => segment !== "");
+  return `/${segments.join("/")}`;
+}
+
+/** Every route handler of every controller the app registers, found by discovery. */
+export function listRoutes(
+  discovery: DiscoveryService,
+  scanner: MetadataScanner,
+  reflector: Reflector,
+): RouteInfo[] {
+  const routes: RouteInfo[] = [];
+  for (const wrapper of discovery.getControllers()) {
+    const { instance, metatype } = wrapper;
+    if (!instance || !metatype) continue;
+    const classRule = reflector.get<AccessRule | undefined>(ACCESS_RULE, metatype);
+    const classMarker = reflector.get<boolean | undefined>(ALLOW_PENDING_PASSWORD_CHANGE, metatype);
+    const prototype = Object.getPrototypeOf(instance) as Record<string, unknown>;
+    for (const name of scanner.getAllMethodNames(prototype)) {
+      const handler = prototype[name];
+      if (typeof handler !== "function") continue;
+      const method = Reflect.getMetadata(METHOD_METADATA, handler) as RequestMethod | undefined;
+      const handlerPath = Reflect.getMetadata(PATH_METADATA, handler) as unknown;
+      if (method === undefined || handlerPath === undefined) continue;
+      routes.push({
+        route: `${metatype.name}.${name}`,
+        method,
+        path: joinPath(Reflect.getMetadata(PATH_METADATA, metatype), handlerPath),
+        rule: reflector.getAllAndOverride<AccessRule | undefined>(ACCESS_RULE, [handler, metatype]),
+        allowsPendingPasswordChange:
+          reflector.get<boolean | undefined>(ALLOW_PENDING_PASSWORD_CHANGE, handler) === true,
+        classAllowsPendingPasswordChange: classMarker === true,
+        controller: metatype,
+        auditedAction: reflector.get<unknown>(AUDITED_ACTION, handler),
+        handlerName: name,
+        classRule,
+      });
+    }
+  }
+  return routes;
+}
+
 /**
  * Lists routes that break the access conventions:
  * - no access rule (refused at runtime anyway, but almost certainly a mistake)
@@ -45,6 +115,9 @@ function unvalidatedInputs(controller: object, method: string): string[] {
  * - a class-level @Public() on a controller with state-changing routes (makes every future
  *   handler public; put @Public() on individual handlers instead)
  * - a body, query or route parameter that isn't validated by a ZodValidationPipe
+ * - @AllowPendingPasswordChange() on a controller class, or on a route that isn't plain
+ *   @Authenticated() (the guard only consults it for handlers, and a @Public() or @Roles()
+ *   route has no business opting in)
  */
 export function findRouteRuleViolations(
   discovery: DiscoveryService,
@@ -52,33 +125,27 @@ export function findRouteRuleViolations(
   reflector: Reflector,
 ): string[] {
   const violations: string[] = [];
-  for (const wrapper of discovery.getControllers()) {
-    const { instance, metatype } = wrapper;
-    if (!instance || !metatype) continue;
-    const classRule = reflector.get<AccessRule | undefined>(ACCESS_RULE, metatype);
-    const prototype = Object.getPrototypeOf(instance) as Record<string, unknown>;
-    for (const name of scanner.getAllMethodNames(prototype)) {
-      const handler = prototype[name];
-      if (typeof handler !== "function") continue;
-      const method = Reflect.getMetadata(METHOD_METADATA, handler) as RequestMethod | undefined;
-      if (method === undefined || Reflect.getMetadata(PATH_METADATA, handler) === undefined) {
-        continue;
+  for (const info of listRoutes(discovery, scanner, reflector)) {
+    const { route, method, rule, classRule } = info;
+    if (!rule) violations.push(`${route}: no access rule`);
+    if (!SAFE.has(method)) {
+      if (!info.auditedAction) {
+        violations.push(`${route}: state-changing route without @Audited`);
       }
-      const route = `${metatype.name}.${name}`;
-      if (!reflector.getAllAndOverride(ACCESS_RULE, [handler, metatype])) {
-        violations.push(`${route}: no access rule`);
+      if (classRule?.kind === "public") {
+        violations.push(`${route}: state-changing route under a class-level @Public()`);
       }
-      if (!SAFE.has(method)) {
-        if (!reflector.get(AUDITED_ACTION, handler)) {
-          violations.push(`${route}: state-changing route without @Audited`);
-        }
-        if (classRule?.kind === "public") {
-          violations.push(`${route}: state-changing route under a class-level @Public()`);
-        }
-      }
-      for (const problem of unvalidatedInputs(metatype, name)) {
-        violations.push(`${route}: ${problem}`);
-      }
+    }
+    for (const problem of unvalidatedInputs(info.controller, info.handlerName)) {
+      violations.push(`${route}: ${problem}`);
+    }
+    if (info.classAllowsPendingPasswordChange) {
+      violations.push(`${route}: @AllowPendingPasswordChange() at class level`);
+    }
+    if (info.allowsPendingPasswordChange && rule?.kind !== "authenticated") {
+      violations.push(
+        `${route}: @AllowPendingPasswordChange() on a route that isn't @Authenticated()`,
+      );
     }
   }
   return violations;

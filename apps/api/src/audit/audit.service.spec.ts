@@ -30,6 +30,13 @@ describe("redactMetadata", () => {
       clientSecret: REDACTED,
     });
   });
+
+  it("keeps the changeRequired flag that the password audit rows record", () => {
+    expect(redactMetadata({ sessionsRevoked: 1, changeRequired: true })).toEqual({
+      sessionsRevoked: 1,
+      changeRequired: true,
+    });
+  });
 });
 
 describe("AuditService.record", () => {

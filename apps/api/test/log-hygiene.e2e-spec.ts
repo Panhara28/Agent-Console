@@ -12,13 +12,14 @@ import {
   sessionCookieHeader,
   signedInUser,
   TEST_ORIGIN,
+  testConfig,
   testRedis,
   userWithPassword,
 } from "./helpers";
 
 /**
  * Sends recognisable values in cookies, headers and passwords through every kind of request
- * (success, 400, 401, 403, 413, 415, 429, refresh reuse, logout, a 500) and checks that none of
+ * (success, 400, 401, 403, 413, 415, 429, 503, refresh reuse, logout, a 500) and checks that none of
  * them shows up in anything logged, or in any response body or header other than Set-Cookie.
  */
 describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
@@ -28,6 +29,8 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
 
   let app: INestApplication;
   let prisma: PrismaService;
+  /** Holds a row lock for the 503 case; separate from the app's pool. */
+  let holderClient: PrismaService;
   let redis: Redis;
   const logged: string[] = [];
   const responses: string[] = [];
@@ -70,6 +73,7 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
     }
     app = await createTestApp([ProbeModule], { logger, rateLimit: { emailLimit: 2 } });
     prisma = app.get(PrismaService);
+    holderClient = new PrismaService(testConfig().DATABASE_URL);
     redis = testRedis();
   });
 
@@ -77,6 +81,7 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
     for (const spy of spies) spy.mockRestore();
     await clearRedisPrefix(redis, rateLimitPrefixOf(app));
     await redis.quit();
+    await holderClient.$disconnect();
     await app.close();
   });
 
@@ -274,6 +279,93 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
       ).expect(400),
     );
 
+    // Forced password change: an admin-chosen canary initial password, a blocked request (403
+    // password_change_required) carrying the real session cookies, and the change to a canary
+    // new password.
+    const initialCanary = `${CANARY}-initial-password`;
+    const forcedNewCanary = `${CANARY}-forced-new-password`;
+    secrets.add(initialCanary).add(forcedNewCanary);
+    const forced = await userWithPassword(prisma, {
+      password: initialCanary,
+      mustChangePassword: true,
+    });
+    const forcedLogin = keep(
+      await postJson(app, "/auth/login", { email: forced.email, password: initialCanary })
+        .set("User-Agent", `${CANARY}-forced-ua`)
+        .expect(200),
+    );
+    for (const cookie of parseSetCookies(forcedLogin).values()) secrets.add(cookie.value);
+    const forcedCookie = sessionCookieHeader(forcedLogin);
+    const blocked = keep(
+      await http()
+        .get("/users")
+        .set("Cookie", forcedCookie)
+        .set("Authorization", `Bearer ${CANARY}-auth`)
+        .expect(403),
+    );
+    expect(blocked.body).toEqual({
+      statusCode: 403,
+      error: "Forbidden",
+      message: "Password change required",
+      code: "password_change_required",
+    });
+    keep(
+      await postJson(
+        app,
+        "/auth/password",
+        { currentPassword: canaryPassword, newPassword: forcedNewCanary },
+        forcedCookie,
+      ).expect(403),
+    );
+    const forcedChanged = keep(
+      await postJson(
+        app,
+        "/auth/password",
+        { currentPassword: initialCanary, newPassword: forcedNewCanary },
+        forcedCookie,
+      ).expect(204),
+    );
+    for (const cookie of parseSetCookies(forcedChanged).values()) secrets.add(cookie.value);
+
+    // 503: a login queued behind a held row lock gives up (DatabaseBusyFilter). Canary password,
+    // cookies and Authorization header must reach neither its warning nor the response.
+    const busyPassword = `${CANARY}-busy-password`;
+    secrets.add(busyPassword);
+    const busy = await userWithPassword(prisma, { password: busyPassword });
+    let locked!: () => void;
+    const lockTaken = new Promise<void>((resolve) => (locked = resolve));
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const holder = holderClient.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM \`User\` WHERE id = ${busy.id} FOR UPDATE`;
+        locked();
+        await released;
+      },
+      { timeout: 30_000 },
+    );
+    // If taking the lock fails, fail now instead of waiting for the jest timeout.
+    await Promise.race([
+      lockTaken,
+      holder.then(() => {
+        throw new Error("the holder ended without taking the lock");
+      }),
+    ]);
+    try {
+      keep(
+        await postJson(app, "/auth/login", { email: busy.email, password: busyPassword })
+          .set("Cookie", canaryCookie)
+          .set("Authorization", `Bearer ${CANARY}-busy-bearer`)
+          .set("User-Agent", `${CANARY}-busy-ua`)
+          .expect(503),
+      );
+    } finally {
+      release();
+      await holder;
+    }
+    // The warning must actually have been logged, or this proves nothing about the filter's log.
+    expect(logged.join("\n")).toContain("503 lock_wait_timeout (P2010) on POST /auth/login");
+
     // The 500 must actually have been logged, or this test proves nothing about error logging.
     expect(logged.join("\n")).toContain("probe failure");
 
@@ -296,6 +388,8 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
     );
     expect(auditText).toContain("user.password_changed");
     expect(auditText).toContain("user.created");
+    // The forced change is recorded (flag included, not redacted) without any password.
+    expect(auditText).toContain('"changeRequired":true');
 
     for (const secret of secrets) {
       expect({ secret, inAudit: auditText.includes(secret) }).toEqual({ secret, inAudit: false });

@@ -6,6 +6,8 @@ export interface RequestAuth {
   email: string;
   role: Role;
   sessionId: string;
+  /** Read from the database on every request; true until the initial password is replaced. */
+  mustChangePassword: boolean;
 }
 
 /**

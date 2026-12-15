@@ -65,9 +65,25 @@ export const MeResponseSchema = z
     id: z.string(),
     email: z.string(),
     role: RoleSchema,
+    /** True until the user replaces the admin-chosen initial password. */
+    mustChangePassword: z.boolean(),
   })
   .strict();
 export type MeResponse = z.infer<typeof MeResponseSchema>;
+
+/** The `code` of the 403 a session with a pending password change gets on every other route. */
+export const PASSWORD_CHANGE_REQUIRED = "password_change_required" as const;
+
+/** Body of that 403, so clients (and tests) can recognise it without matching on the message. */
+export const PasswordChangeRequiredErrorSchema = z
+  .object({
+    statusCode: z.literal(403),
+    error: z.literal("Forbidden"),
+    message: z.string(),
+    code: z.literal(PASSWORD_CHANGE_REQUIRED),
+  })
+  .strict();
+export type PasswordChangeRequiredError = z.infer<typeof PasswordChangeRequiredErrorSchema>;
 
 /** Self password change. The current password gets no policy check (it may predate the policy). */
 export const ChangePasswordRequestSchema = z
