@@ -23,6 +23,7 @@ import {
   Authenticated,
   Public,
   Roles,
+  ALLOW_PENDING_PASSWORD_CHANGE,
   SKIP_CSRF,
   SkipCsrf,
 } from "./access.decorators";
@@ -197,6 +198,12 @@ describe("route access conventions", () => {
       admin(): string {
         return "x";
       }
+      @Roles("admin")
+      @SetMetadata(ALLOW_PENDING_PASSWORD_CHANGE, 1) // truthy is enough for AccessGuard
+      @Get("raw-metadata")
+      rawMetadata(): string {
+        return "x";
+      }
       @Authenticated()
       @AllowPendingPasswordChange()
       @Get("fine")
@@ -210,6 +217,7 @@ describe("route access conventions", () => {
       [
         "MarkedClassController.read: @AllowPendingPasswordChange() at class level",
         "MarkedRoutesController.open: @AllowPendingPasswordChange() on a route that isn't @Authenticated()",
+        "MarkedRoutesController.rawMetadata: @AllowPendingPasswordChange() on a route that isn't @Authenticated()",
         "MarkedRoutesController.admin: @AllowPendingPasswordChange() on a route that isn't @Authenticated()",
       ].sort(),
     );
