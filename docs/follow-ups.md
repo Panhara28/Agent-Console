@@ -85,8 +85,12 @@ Done in Phase 1b (see `docs/plans/phase-1b.md`):
 
 A human adds these to the env example file (the agent can't edit it):
 
-- [ ] `GITHUB_WEBHOOK_SECRET=` with a comment: api only; at least 32 characters in production (`openssl rand -hex 32`); empty turns webhooks off outside production.
+- [x] `GITHUB_WEBHOOK_SECRET=` with a comment: api only; at least 32 characters in production (`openssl rand -hex 32`); empty turns webhooks off outside production.
 - [ ] For 2b: `GITHUB_APP_ID=`, `GITHUB_APP_SLUG=` and `GITHUB_APP_PRIVATE_KEY_BASE64=` (api only; base64 of the whole PEM file on one line).
+
+Between 2a and 2b, on its own `chore/` branch:
+
+- [ ] **The Claude review jobs pass without posting a review** (seen on PR #9; the security review did post a report on PR #1). Find out why: permission denials, max turns, or a tool missing from the allowed list for `gh pr comment`. Then make the security job fail when no report is posted, and make the code review always post at least a short summary.
 
 Before the webhook goes live:
 
