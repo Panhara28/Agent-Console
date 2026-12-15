@@ -4,6 +4,7 @@ import type { AuditAction, Role } from "@agent-console/shared";
 export const ACCESS_RULE = "access:rule";
 export const AUDITED_ACTION = "access:audited";
 export const SKIP_CSRF = "access:skip-csrf";
+export const ALLOW_PENDING_PASSWORD_CHANGE = "access:allow-pending-password-change";
 
 export type AccessRule =
   { kind: "public" } | { kind: "authenticated" } | { kind: "roles"; roles: readonly Role[] };
@@ -28,3 +29,12 @@ export const Audited = (action: AuditAction) => SetMetadata(AUDITED_ACTION, acti
 /** Exempts a route from the JSON + Origin check. Only for non-browser callers that
  * authenticate another way (e.g. signed GitHub webhooks). */
 export const SkipCsrf = () => SetMetadata(SKIP_CSRF, true);
+
+/**
+ * Lets a session with a pending password change (User.mustChangePassword) use this route.
+ * Every other route refuses such a session with 403 password_change_required (see AccessGuard).
+ * Handler level only, and only on @Authenticated() routes: the route scan reports it on a class,
+ * on a @Public() or @Roles() route, and route-rules.spec.ts pins the exact set of routes that
+ * carry it. Adding it is a security decision, not a convenience.
+ */
+export const AllowPendingPasswordChange = () => SetMetadata(ALLOW_PENDING_PASSWORD_CHANGE, true);
