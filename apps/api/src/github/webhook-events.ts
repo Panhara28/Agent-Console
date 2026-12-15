@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Prisma } from "../generated/prisma/client";
+import { checkSuiteEvent, workflowRunEvent } from "./events/ci.event";
 import { pullRequestEvent } from "./events/pull-request.event";
 
 /**
@@ -18,6 +19,8 @@ export interface WebhookEvent {
 /** The handled X-GitHub-Event values. Anything else is acknowledged and ignored. */
 export const WEBHOOK_EVENTS: ReadonlyMap<string, WebhookEvent> = new Map([
   ["pull_request", pullRequestEvent],
+  ["workflow_run", workflowRunEvent],
+  ["check_suite", checkSuiteEvent],
 ]);
 
 /**
