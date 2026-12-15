@@ -161,9 +161,10 @@ If the database is busy (a row lock held for more than 3 s, an expired transacti
 - **Settings:** `GITHUB_APP_ID`, `GITHUB_APP_SLUG` (the name in the App's `github.com/apps/` URL) and `GITHUB_APP_PRIVATE_KEY_BASE64` (the whole downloaded key file in base64, on one line). Set all three or none. Production requires them; elsewhere connecting answers 503 without them.
 - **Not installed:** 404 with `code: "github_app_not_installed"` and an `installUrl`. GitHub gives the same answer for a repository that doesn't exist.
 - **Wrong access:** 409 that lists what to change. The installation's permissions must be exactly those in BUILD_PROMPT.md section 5.4 (`apps/api/src/github/installation-rules.ts`), no more and no fewer. A suspended installation is also 409. This is checked when connecting, not afterwards.
+- **Disabled or reconnected by someone else meanwhile:** 409; try again.
 - **GitHub unreachable or refusing the App's key:** 502; the log has the status, never the credentials.
 - `apps/api/src/github/github-app.client.ts` is the only file that talks to GitHub: fixed host, no redirects, 5 s per call, no retries. Tokens cover one repository and only its metadata, and are never stored.
-- **`ciStatus`** is worked out from the head commit's newest run of each workflow and app: `failure` if any failed (or was cancelled), else `pending` if any is still running, else `success`. `none` means nothing has reported.
+- **`ciStatus`** is worked out from the head commit's newest run of each workflow (or app) and trigger: `failure` if any failed (or was cancelled), else `pending` if any is still running, else `success`. `none` means nothing has reported.
 - Only pull requests with an event since the repository was connected show up.
 
 ### Pull requests from forks

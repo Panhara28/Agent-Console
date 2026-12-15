@@ -23,9 +23,10 @@ import type { ClientInfo } from "../common/http";
 import { retryOnWriteConflict } from "../common/write-conflict";
 import { GitHubAppClient, GitHubError, type GitHubRepository } from "../github/github-app.client";
 import { installationProblems } from "../github/installation-rules";
+import { Prisma } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { assertActorIsActiveAdmin } from "../users/admin-lock";
-import { type CiCheckRow, ciStatus } from "./ci-status";
+import { type CiResult, ciStatus } from "./ci-status";
 
 /** Exactly the RepositorySummary fields. GitHub's ids stay inside the API. */
 const SUMMARY_SELECT = {
@@ -81,6 +82,7 @@ export class RepositoriesService {
     if (!this.github.configured) {
       throw new ServiceUnavailableException("The GitHub App is not configured");
     }
+    const startedAt = new Date();
     // Outside the transaction: up to three calls of 5 s each.
     const { installationId, repository } = await this.lookUp(input);
     return retryOnWriteConflict(() =>
@@ -102,7 +104,7 @@ export class RepositoriesService {
         if (existing) {
           const stored = await tx.repository.findUniqueOrThrow({
             where: { id: existing.id },
-            select: { ...SUMMARY_SELECT, installationId: true },
+            select: { ...SUMMARY_SELECT, installationId: true, updatedAt: true },
           });
           if (
             stored.disabledAt === null &&
@@ -112,6 +114,11 @@ export class RepositoriesService {
             stored.defaultBranch === data.defaultBranch
           ) {
             return toSummary(stored);
+          }
+          // Another admin disabled or reconnected it while we asked GitHub: theirs is the newer
+          // decision, and our answer from GitHub may be the older one.
+          if (stored.updatedAt >= startedAt) {
+            throw new ConflictException("The repository was changed meanwhile, try again");
           }
           previously = stored.disabledAt === null ? "connected" : "disabled";
           saved = await tx.repository.update({
@@ -250,28 +257,29 @@ export class RepositoriesService {
     });
   }
 
+  /**
+   * Each commit's newest run of every workflow (or app) and trigger. GitHub's run ids only grow.
+   * Picked in SQL, because scheduled or manual runs can pile up on one commit without limit.
+   */
   private async checksByCommit(
     repositoryId: string,
     shas: string[],
-  ): Promise<Map<string, CiCheckRow[]>> {
-    const byCommit = new Map<string, CiCheckRow[]>();
+  ): Promise<Map<string, CiResult[]>> {
+    const byCommit = new Map<string, CiResult[]>();
     if (shas.length === 0) return byCommit;
-    const rows = await this.prisma.ciCheck.findMany({
-      where: { repositoryId, headSha: { in: shas } },
-      select: {
-        headSha: true,
-        source: true,
-        externalId: true,
-        producerId: true,
-        event: true,
-        status: true,
-        conclusion: true,
-      },
-    });
-    for (const row of rows) {
-      const list = byCommit.get(row.headSha);
-      if (list) list.push(row);
-      else byCommit.set(row.headSha, [row]);
+    const rows = await this.prisma.$queryRaw<(CiResult & { headSha: string })[]>`
+      SELECT headSha, status, conclusion FROM (
+        SELECT headSha, status, conclusion, ROW_NUMBER() OVER (
+          PARTITION BY headSha, source, producerId, event ORDER BY externalId DESC
+        ) AS newest
+        FROM \`CiCheck\`
+        WHERE repositoryId = ${repositoryId} AND headSha IN (${Prisma.join(shas)})
+      ) AS runs
+      WHERE newest = 1`;
+    for (const { headSha, ...result } of rows) {
+      const list = byCommit.get(headSha);
+      if (list) list.push(result);
+      else byCommit.set(headSha, [result]);
     }
     return byCommit;
   }

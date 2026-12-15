@@ -129,6 +129,67 @@ describe("GET /repositories and /repositories/:id/pull-requests (e2e)", () => {
     expect((await pullRequests(other.id)).items[0]?.ciStatus).toBe("none");
   });
 
+  it("counts the newest run of each workflow, app and trigger", async () => {
+    const { id, githubRepoId } = await connectRepository(prisma);
+    const base = {
+      repositoryId: id,
+      source: "workflow_run" as const,
+      producerId: 1,
+      event: "push" as string | null,
+      name: "ci",
+      status: "completed",
+      githubUpdatedAt: new Date("2026-12-15T10:00:00Z"),
+    };
+    const old = { ...base, externalId: 9, conclusion: "failure" };
+    const fresh = { ...base, externalId: 10, conclusion: "success" };
+    const suite = { ...base, source: "check_suite" as const, event: null };
+    const cases = [
+      { expected: "success", checks: [old, fresh] },
+      {
+        expected: "failure",
+        checks: [
+          { ...old, externalId: 11 },
+          { ...fresh, externalId: 8 },
+        ],
+      },
+      { expected: "failure", checks: [old, { ...fresh, event: "pull_request" }] },
+      { expected: "failure", checks: [old, { ...fresh, producerId: 2 }] },
+      { expected: "failure", checks: [old, { ...suite, externalId: 10, conclusion: "success" }] },
+      {
+        expected: "success",
+        checks: [
+          { ...suite, externalId: 12, conclusion: "failure" },
+          { ...suite, externalId: 13, conclusion: "success" },
+        ],
+      },
+      { expected: "none", checks: [] },
+    ];
+    let offset = 0;
+    for (const [i, { checks }] of cases.entries()) {
+      const headSha = sha();
+      await prisma.pullRequest.create({
+        data: {
+          repositoryId: id,
+          number: i + 1,
+          title: "x",
+          state: "open",
+          draft: false,
+          headRef: "topic",
+          headSha,
+          headRepoGithubId: githubRepoId,
+          baseRef: "main",
+          githubUpdatedAt: base.githubUpdatedAt,
+        },
+      });
+      await prisma.ciCheck.createMany({
+        data: checks.map((c) => ({ ...c, headSha, externalId: c.externalId + offset })),
+      });
+      offset += 100;
+    }
+    const { items } = await pullRequests(id);
+    expect(items.reverse().map((p) => p.ciStatus)).toEqual(cases.map((c) => c.expected));
+  });
+
   it("never returns GitHub's ids", async () => {
     const { id, githubRepoId, installationId } = await connectRepository(prisma);
     const list = await get("/repositories?limit=100").expect(200);

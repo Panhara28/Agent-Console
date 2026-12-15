@@ -195,6 +195,38 @@ describe("POST /repositories and /repositories/:id/disable (e2e)", () => {
     expect(await stored(repository)).toBeNull();
   });
 
+  it("doesn't undo a disable that happened during the GitHub calls", async () => {
+    const repository = github.add();
+    const { id } = (await connect(repository).expect(200)).body as { id: string };
+    github.intercept = async (call) => {
+      if (call.endsWith("/installation")) await disable(id).expect(200);
+      return undefined;
+    };
+    const res = await connect(repository).expect(409);
+    expect((res.body as { message: string }).message).toContain("changed");
+    expect((await stored(repository))?.disabledAt).not.toBeNull();
+    expect(await audits(id, "repository.connected")).toHaveLength(1);
+
+    github.intercept = undefined;
+    expect((await connect(repository).expect(200)).body).toMatchObject({ id, disabledAt: null });
+  });
+
+  it("stores nothing when GitHub answers for another repository than the token covers", async () => {
+    const repository = github.add();
+    const impostor = { id: repository.id + 1, default_branch: "main" };
+    for (const body of [
+      { ...impostor, name: repository.name, owner: { login: repository.owner } },
+      { ...impostor, id: repository.id, name: "other", owner: { login: repository.owner } },
+      { ...impostor, id: repository.id, name: repository.name, owner: { login: "other" } },
+    ]) {
+      github.intercept = (call) =>
+        call === `GET /repos/${repository.owner}/${repository.name}` ? json(200, body) : undefined;
+      await connect(repository).expect(502);
+    }
+    expect(await stored(repository)).toBeNull();
+    expect(await prisma.repository.count({ where: { githubRepoId: impostor.id } })).toBe(0);
+  });
+
   it("disable stops webhooks, keeps the data, and connecting again resumes", async () => {
     const repository = github.add();
     const { id } = (await connect(repository).expect(200)).body as { id: string };
