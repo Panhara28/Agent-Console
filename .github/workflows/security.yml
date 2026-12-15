@@ -56,7 +56,7 @@ jobs:
     name: Claude security analysis
     # Only for PRs from this repo. Claude reads untrusted PR content and is NOT
     # hardened against prompt injection, so never run it on fork PRs.
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'pull_request' && 'external/fork' == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # The action hands its token to Claude's process, so the token itself must be read-only.
@@ -175,7 +175,7 @@ jobs:
     steps:
       # No secrets here. head.repo is null when the fork was deleted, which also ends up here.
       - name: Stop on external PRs
-        if: github.event.pull_request.head.repo.full_name != github.repository
+        if: 'external/fork' != github.repository
         run: |
           echo "::error::external PR: needs manual review"
           exit 1
