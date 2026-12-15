@@ -1,6 +1,9 @@
 import { Prisma } from "../generated/prisma/client";
 import {
+  isDatabaseBusy,
+  isLockWaitTimeout,
   isRetryableWriteConflict,
+  isTransactionExpired,
   retryOnWriteConflict,
   type WriteConflictRetryOptions,
 } from "./write-conflict";
@@ -100,5 +103,70 @@ describe("retryOnWriteConflict", () => {
     const run = jest.fn().mockRejectedValue(prismaError("P2034"));
     await expect(retryOnWriteConflict(run)).rejects.toMatchObject({ code: "P2034" });
     expect(run).toHaveBeenCalledTimes(3);
+  });
+});
+
+/** Shapes measured against MySQL 8.4 with the MariaDB adapter (fix/lock-wait-timeout step 1). */
+const lockWaitInRawQuery = () =>
+  prismaError("P2010", {
+    driverAdapterError: {
+      name: "DriverAdapterError",
+      cause: { originalCode: "1205", kind: "mysql", code: 1205, state: "HY000" },
+    },
+  });
+const lockWaitInModelQuery = () =>
+  prismaError("P2039", {
+    modelName: "User",
+    driverAdapterError: {
+      name: "DriverAdapterError",
+      cause: { originalCode: "1205", kind: "mysql", code: 1205, state: "HY000" },
+    },
+  });
+const expiredTransaction = () =>
+  prismaError("P2028", { operation: "query", timeout: 5000, timeTaken: 5003 });
+
+describe("database busy errors", () => {
+  it.each([
+    ["1205 from a raw query (P2010)", lockWaitInRawQuery(), true, false],
+    ["1205 from a model query (P2039)", lockWaitInModelQuery(), true, false],
+    ["P2028 expired transaction", expiredTransaction(), false, true],
+    ["P2028 without meta (no connection within maxWait)", prismaError("P2028"), false, true],
+    ["deadlock in a raw query", deadlockInRawQuery(), false, false],
+    ["P2002 unique violation", prismaError("P2002"), false, false],
+    ["P2039 without driver details", prismaError("P2039"), false, false],
+    ["a plain Error mentioning 1205", new Error("1205 P2028"), false, false],
+  ])("%s", (_label, err, lockWait, expired) => {
+    expect(isLockWaitTimeout(err)).toBe(lockWait);
+    expect(isTransactionExpired(err)).toBe(expired);
+  });
+
+  it.each([
+    ["lock wait (raw)", lockWaitInRawQuery(), true],
+    ["lock wait (model)", lockWaitInModelQuery(), true],
+    ["expired transaction", expiredTransaction(), true],
+    ["deadlock still failing", deadlockInRawQuery(), true],
+    ["P2034 write conflict still failing", prismaError("P2034"), true],
+    ["P2002 unique violation", prismaError("P2002"), false],
+    ["P2025 record not found", prismaError("P2025"), false],
+    ["a plain Error", new Error("busy"), false],
+  ])("isDatabaseBusy: %s", (_label, err, expected) => {
+    expect(isDatabaseBusy(err)).toBe(expected);
+  });
+
+  it.each([
+    ["lock wait (raw)", lockWaitInRawQuery],
+    ["lock wait (model)", lockWaitInModelQuery],
+    ["expired transaction", expiredTransaction],
+  ])("retryOnWriteConflict never retries a %s", async (_label, make) => {
+    const run = jest.fn().mockRejectedValue(make());
+    await expect(
+      retryOnWriteConflict(run, {
+        attempts: 3,
+        maxJitterMs: 0,
+        sleep: async () => undefined,
+        random: () => 0,
+      }),
+    ).rejects.toBeInstanceOf(Prisma.PrismaClientKnownRequestError);
+    expect(run).toHaveBeenCalledTimes(1);
   });
 });
