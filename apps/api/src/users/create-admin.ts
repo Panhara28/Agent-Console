@@ -68,7 +68,8 @@ export async function createAdmin(
   try {
     return await prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
-        data: { email, passwordHash, role: "admin" },
+        // The operator typed this password themselves, so it is not forced to change.
+        data: { email, passwordHash, role: "admin", mustChangePassword: false },
         select: { id: true },
       });
       await audit.record(
@@ -76,7 +77,7 @@ export async function createAdmin(
           actor: { type: "system", id: "cli:create-admin" },
           action: "user.created",
           target: { type: "user", id: user.id },
-          metadata: { role: "admin" },
+          metadata: { role: "admin", changeRequired: false },
         },
         tx,
       );

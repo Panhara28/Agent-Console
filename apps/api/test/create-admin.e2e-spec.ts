@@ -24,7 +24,12 @@ describe("create-admin (e2e)", () => {
     const { id } = await createAdmin(prisma, passwords, { email: address, password });
 
     const user = await prisma.user.findUniqueOrThrow({ where: { id } });
-    expect(user).toMatchObject({ email: address, role: "admin", disabledAt: null });
+    expect(user).toMatchObject({
+      email: address,
+      role: "admin",
+      disabledAt: null,
+      mustChangePassword: false,
+    });
     await expect(passwords.verify(user.passwordHash, password)).resolves.toBe(true);
 
     const rows = await prisma.auditLog.findMany({
@@ -35,7 +40,7 @@ describe("create-admin (e2e)", () => {
       actorType: "system",
       actorId: "cli:create-admin",
       targetType: "user",
-      metadata: { role: "admin" },
+      metadata: { role: "admin", changeRequired: false },
     });
   });
 

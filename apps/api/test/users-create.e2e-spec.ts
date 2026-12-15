@@ -65,14 +65,19 @@ describe("POST /users (e2e)", () => {
 
     const stored = await prisma.user.findUnique({
       where: { id: summary.id },
-      select: { email: true, passwordHash: true },
+      select: { email: true, passwordHash: true, mustChangePassword: true },
     });
+    expect(stored?.mustChangePassword).toBe(true);
     expect(stored?.email).toBe(email.toLowerCase());
     expect(stored?.passwordHash).toMatch(/^\$argon2id\$/);
 
     const rows = await auditRows(summary.id);
     expect(rows).toEqual([
-      { actorType: "user", actorId: admin.userId, metadata: { role: "operator" } },
+      {
+        actorType: "user",
+        actorId: admin.userId,
+        metadata: { role: "operator", changeRequired: true },
+      },
     ]);
 
     const login = await postJson(app, "/auth/login", { email, password }).expect(200);
@@ -80,7 +85,7 @@ describe("POST /users (e2e)", () => {
       id: summary.id,
       email: email.toLowerCase(),
       role: "operator",
-      mustChangePassword: false,
+      mustChangePassword: true,
     });
   });
 
