@@ -11,6 +11,7 @@ import { HealthController } from "./health/health.controller";
 import { ReadyController } from "./health/ready.controller";
 import { PrismaModule } from "./prisma/prisma.module";
 import { RedisModule } from "./redis/redis.module";
+import { RepositoriesModule } from "./repositories/repositories.module";
 import { UsersModule } from "./users/users.module";
 
 @Module({})
@@ -28,6 +29,7 @@ export class AppModule {
         AuthModule,
         UsersModule,
         GitHubModule,
+        RepositoriesModule,
         ...extraImports,
       ],
       controllers: [HealthController, ReadyController],

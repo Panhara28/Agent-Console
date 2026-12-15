@@ -9,7 +9,6 @@ import {
   Post,
   Query,
   Req,
-  UnauthorizedException,
 } from "@nestjs/common";
 import {
   type ChangeRoleRequest,
@@ -24,7 +23,7 @@ import {
   type UserSummary,
 } from "@agent-console/shared";
 import { Audited, Roles } from "../access/access.decorators";
-import { clientInfo, type HttpRequest } from "../common/http";
+import { clientInfo, type HttpRequest, requireAuth } from "../common/http";
 import { ZodValidationPipe } from "../common/zod-validation.pipe";
 import { UsersService } from "./users.service";
 
@@ -84,10 +83,4 @@ export class UsersController {
   ): Promise<UserSummary> {
     return this.users.enable(id, requireAuth(req).userId, clientInfo(req));
   }
-}
-
-/** AccessGuard has set req.auth on every role-restricted route. */
-function requireAuth(req: HttpRequest) {
-  if (!req.auth) throw new UnauthorizedException();
-  return req.auth;
 }
