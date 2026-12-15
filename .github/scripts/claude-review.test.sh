@@ -126,8 +126,10 @@ mkdir -p apps/api/src && touch apps/api/src/gone.ts && git add . && git commit -
 git update-ref refs/remotes/origin/main HEAD
 git rm -q apps/api/src/gone.ts
 for file in apps/api/src/a.ts "apps/api/src/[b] c.ts" apps/api/prisma/m.sql packages/shared/src/c.ts .github/workflows/w.yml \
-  .github/scripts/s.sh .claude/settings.json deploy/d.yml apps/web/src/i.png apps/web/src/f.woff2 \
-  README.md apps/api/test/t.ts src/x.ts docs/apps/api/src/y.ts CLAUDE.md; do
+  .github/scripts/s.sh .claude/settings.json deploy/d.yml \
+  apps/web/app/page.tsx apps/web/lib/l.ts apps/web/components/b.tsx apps/web/public/logo.svg packages/shared/i.png \
+  apps/web/public/i.png apps/web/app/f.woff2 apps/api/prisma/migrations/migration_lock.toml \
+  README.md pnpm-lock.yaml src/x.ts docs/apps/api/src/y.ts CLAUDE.md; do
   mkdir -p "$(dirname "$file")" && echo 1 > "$file"
 done
 git add . && git commit -qm head
@@ -145,10 +147,20 @@ prepare
 check "prepare: passes" [ "$code" -eq 0 ]
 files="$RUNNER_TEMP/read-check/files.json"
 jq -r '.[] | select(.required) | .path' "$files" | LC_ALL=C sort > "$tmp/required"
-check "required: exactly the files under the required paths" cmp -s "$tmp/required" <(printf '%s\n' .claude/settings.json \
+check "required: exactly the files under the required folders, minus the exceptions" cmp -s "$tmp/required" <(printf '%s\n' .claude/settings.json \
   .github/scripts/s.sh .github/workflows/w.yml apps/api/prisma/m.sql "apps/api/src/[b] c.ts" apps/api/src/a.ts \
-  apps/web/src/i.png deploy/d.yml packages/shared/src/c.ts)
-check "changed files: fonts and other paths are counted, deleted files aren't" [ "$(jq length "$files")" -eq 15 ]
+  apps/web/app/page.tsx apps/web/components/b.tsx apps/web/lib/l.ts apps/web/public/logo.svg deploy/d.yml \
+  packages/shared/i.png packages/shared/src/c.ts)
+required() { jq -e --arg path "$1" 'any(.[]; .path == $path and .required)' "$files" > /dev/null; }
+exempt() { jq -e --arg path "$1" 'any(.[]; .path == $path and (.required | not))' "$files" > /dev/null; }
+check "apps/web/app: required" required apps/web/app/page.tsx
+check "apps/web/lib: required" required apps/web/lib/l.ts
+check "a new folder, apps/web/components: required" required apps/web/components/b.tsx
+check "SVG: required" required apps/web/public/logo.svg
+check "exception: font under apps" exempt apps/web/app/f.woff2
+check "exception: image under apps" exempt apps/web/public/i.png
+check "exception: migration_lock.toml" exempt apps/api/prisma/migrations/migration_lock.toml
+check "changed files: the others are counted, deleted files aren't" [ "$(jq length "$files")" -eq 21 ]
 
 # Writes one Read call and its result as log lines.
 id=0
@@ -185,7 +197,7 @@ was_read() { ! unread "$1"; }
   read_text packages/shared/src/c.ts 1 1 1 parent-task
   read_text .claude/settings.json 1 1 1
   read_other .github/workflows/w.yml true '"Error: denied"'
-  read_other apps/web/src/i.png false '{"type":"image","file":{"type":"image/png"}}'
+  read_other packages/shared/i.png false '{"type":"image","file":{"type":"image/png"}}'
   read_text README.md 1 1 1
   read_text not/changed.ts 1 1 1
   echo '{"type":"assistant","message":{"content":[{"type":"text","text":"I read deploy/d.yml"}]}}'
@@ -193,16 +205,16 @@ was_read() { ! unread "$1"; }
 count < "$tmp/lines"
 check "read in parts that cover the file: read" was_read apps/api/src/a.ts
 check "name with a space and brackets: read" was_read "apps/api/src/[b] c.ts"
-check "image: read" was_read apps/web/src/i.png
+check "image: read" was_read packages/shared/i.png
 check "read with a gap: unread" unread apps/api/prisma/m.sql
 check "read by a subagent: unread" unread packages/shared/src/c.ts
 check "failed read: unread" unread .github/workflows/w.yml
 check "only claimed: unread" unread deploy/d.yml
 check "the base branch's copy of .claude: unread" unread .claude/settings.json
 check "counts: changed files" grep -qx "read=4" "$tmp/output"
-check "counts: total" grep -qx "total=15" "$tmp/output"
+check "counts: total" grep -qx "total=21" "$tmp/output"
 check "counts: required read" grep -qx "required_read=3" "$tmp/output"
-check "counts: required total" grep -qx "required_total=9" "$tmp/output"
+check "counts: required total" grep -qx "required_total=13" "$tmp/output"
 
 # The hook reads the session transcript, which uses other key names.
 gate() { # gate < log lines; fills $tmp/decision
@@ -228,28 +240,37 @@ echo "[]" > "$files"
 count < "$tmp/lines"
 check "read check changed while Claude ran: fails" [ $? -ne 0 ]
 
+prepare
+mv "$RUNNER_TEMP/read-check/gate.sh" "$tmp/gate" && echo >> "$RUNNER_TEMP/read-check/unread.jq" && tail -n +2 "$tmp/gate" > "$RUNNER_TEMP/read-check/gate.sh"
+count < "$tmp/lines"
+check "hook changed while Claude ran: fails" [ $? -ne 0 ]
+check "hook changed while Claude ran: says so" has "files changed while Claude ran" log
+
 # Ways to hide a file from the read check.
-required() { jq -e --arg path "$1" 'any(.[]; .path == $path and .required)' "$files" > /dev/null; }
 attempt() { # attempt: commits the working tree, runs prepare, and goes back
   git add -A && git commit -qm attempt && prepare
   git reset -q --hard HEAD~1
 }
 mkdir lib && git mv apps/api/src lib/api && ln -s ../../lib/api apps/api/src && git mv deploy lib/deploy && ln -s lib/deploy deploy
 attempt
-check "a source directory turned into a link: required" required apps/api/src
-check "deploy turned into a link: required" required deploy
+check "directories turned into links: fails" [ "$code" -ne 0 ]
+check "directories turned into links: names them" has 'submodules: ["apps/api/src","deploy"]' log
 mkdir -p lib && git mv apps/api lib/app && ln -s ../lib/app apps/api
 attempt
-check "a link above a required path: required" required apps/api
+check "a link above a required path: fails" [ "$code" -ne 0 ]
+ln -s ../CLAUDE.md deploy/run.sh
+attempt
+check "a link to a file: fails" [ "$code" -ne 0 ]
 printf '[submodule "x"]\n\tpath = packages/shared/src/x\n\turl = https://example.invalid/x\n\tignore = all\n' > .gitmodules
 git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),packages/shared/src/x" && mkdir -p packages/shared/src/x
 git add .gitmodules && git commit -qm attempt && prepare && git reset -q --hard HEAD~1
-check "a submodule that .gitmodules hides: required" required packages/shared/src/x
+check "a submodule that .gitmodules hides: fails" [ "$code" -ne 0 ]
+check "a submodule that .gitmodules hides: names it" has 'submodules: ["packages/shared/src/x"]' log
 echo 1 > .github/scripts/run.pdf && echo 1 > deploy/run.ICO
 attempt
 check "a script with a document's extension: required" required .github/scripts/run.pdf
 check "a deploy file with an icon's extension: required" required deploy/run.ICO
-for name in "s.sh " $'s\t.sh' "s é.sh" $'s\n::error::x' 's`.sh'; do
+for name in "s.sh " $'s.sh\n' $'s\t.sh' "s é.sh" $'s\n::error::x' 's`.sh'; do
   echo 1 > "deploy/$name"
   attempt
   check "odd name $(printf %q "$name"): fails" [ "$code" -ne 0 ]

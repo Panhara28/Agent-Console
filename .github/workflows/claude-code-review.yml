@@ -56,23 +56,33 @@ jobs:
           # One entry per changed file that still exists. "open" is where Claude finds the PR's
           # version: the action puts the base branch's copy of these config paths in the checkout
           # and the PR's copy in .claude-pr/.
-          # Links and submodules are always required: a link to a directory can hide moved code,
-          # and since neither it nor a submodule can be read, the check then fails.
-          # Fonts, icons and PDFs among the app sources can't be read, so they aren't required.
+          # Everything under the required folders must be read, except the files in "exempt":
+          #   - images, fonts and PDFs under apps/ (not SVG, which can contain scripts)
+          #   - migration_lock.toml, which Prisma generates
+          # pnpm-lock.yaml is at the root, outside the required folders.
           jq -n --rawfile changed "$dir/changed" '
+            def exempt:
+              test("^apps/.*\\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|pdf)$"; "i")
+              or test("^apps/[^/]+/prisma/migrations/migration_lock\\.toml$");
             [ $changed | split("\u0000") as $parts | range(0; ($parts | length) - 1; 2)
               | ($parts[.] | split(" ")[1]) as $mode | $parts[. + 1] | {
                 path: .,
                 open: (if test("^(\\.claude|\\.husky)(/|$)|^(CLAUDE|CLAUDE\\.local|AGENTS)\\.md$|^\\.(mcp\\.json|claude\\.json|gitmodules|ripgreprc)$")
                   then ".claude-pr/" + . else . end),
-                required: ($mode == "120000" or $mode == "160000"
-                  or (test("^(apps/[^/]+/(src|prisma)|packages/[^/]+/src|\\.github/(workflows|scripts)|\\.claude|deploy)(/|$)")
-                    and (test("^(apps|packages)/[^/]+/src/.*\\.(ico|woff2?|ttf|otf|eot|pdf)$"; "i") | not)))
+                link: ($mode == "120000" or $mode == "160000"),
+                required: (test("^(apps|packages|\\.github/(workflows|scripts)|\\.claude|deploy)(/|$)") and (exempt | not))
             } ]' > "$dir/files.json"
 
-          # Two names that look the same to the Read tool (a trailing space, odd Unicode) could
+          # Links and submodules can stand in for code that Claude then doesn't see.
+          links="$(jq -ac 'map(select(.link) | .path | .[:200])[:10]' "$dir/files.json")"
+          if [ "$links" != "[]" ]; then
+            echo "::error::The read check doesn't accept symbolic links or submodules: $links"
+            exit 1
+          fi
+
+          # Two names that look the same to the Read tool (a trailing space or newline, odd Unicode) could
           # make one read count for both files.
-          odd="$(jq -ac 'map(.path | select(test("^[A-Za-z0-9._/@()\\[\\]+,=~-]([A-Za-z0-9._/@()\\[\\]+,=~ -]*[A-Za-z0-9._/@()\\[\\]+,=~-])?$") | not) | .[:200])[:10]' "$dir/files.json")"
+          odd="$(jq -ac 'map(.path | select(test("^[A-Za-z0-9._/@()\\[\\]+,=~-]([A-Za-z0-9._/@()\\[\\]+,=~ -]*[A-Za-z0-9._/@()\\[\\]+,=~-])?\\z") | not) | .[:200])[:10]' "$dir/files.json")"
           if [ "$odd" != "[]" ]; then
             echo "::error::Rename these files, their names have characters the read check doesn't accept: $odd"
             exit 1
@@ -123,7 +133,7 @@ jobs:
           }}' <<< "$unread"
           GATE
 
-          echo "checksum=$(cat "$dir/files.json" "$dir/unread.jq" "$dir/gate.sh" | shasum -a 256)" >> "$GITHUB_OUTPUT"
+          echo "checksum=$(cd "$dir" && shasum -a 256 files.json unread.jq gate.sh | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
       - id: claude
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
@@ -217,7 +227,7 @@ jobs:
         run: |
           # From the action's execution log, not from what Claude says.
           dir="$RUNNER_TEMP/read-check"
-          if [ "$(cat "$dir/files.json" "$dir/unread.jq" "$dir/gate.sh" | shasum -a 256)" != "$CHECKSUM" ]; then
+          if [ "$(cd "$dir" && shasum -a 256 files.json unread.jq gate.sh | tr '\n' ' ')" != "$CHECKSUM" ]; then
             echo "::error::The read check's files changed while Claude ran."
             exit 1
           fi
