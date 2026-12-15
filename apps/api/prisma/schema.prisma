@@ -26,6 +26,18 @@ enum ActorType {
   anonymous
 }
 
+enum PullRequestState {
+  open
+  closed
+  merged
+}
+
+/// Which webhook reported a CI result. GitHub Actions comes from workflow_run only.
+enum CiSource {
+  workflow_run
+  check_suite
+}
+
 model User {
   id                 String    @id @default(uuid(7)) @db.Char(36)
   /// Stored normalised (see normalizeEmail in packages/shared).
@@ -96,4 +108,111 @@ model AuditLog {
   @@index([createdAt])
   @@index([actorType, actorId])
   @@index([action])
+}
+
+/// A GitHub repository connected through the GitHub App. Never deleted, only disabled.
+/// Webhooks must match both GitHub ids.
+model Repository {
+  id             String    @id @default(uuid(7)) @db.Char(36)
+  /// GitHub's numeric id: survives renames, and a recreated repository gets a new one.
+  githubRepoId   BigInt    @unique
+  installationId BigInt
+  owner          String    @db.VarChar(100)
+  name           String    @db.VarChar(100)
+  defaultBranch  String    @db.VarChar(255)
+  disabledAt     DateTime? @db.DateTime(3)
+  createdAt      DateTime  @default(now()) @db.DateTime(3)
+  updatedAt      DateTime  @updatedAt @db.DateTime(3)
+
+  pullRequests PullRequest[]
+  ciChecks     CiCheck[]
+  deployments  Deployment[]
+
+  /// Not unique: a deleted and recreated repository keeps its name but not its id.
+  @@index([owner, name])
+}
+
+/// The latest known state of a pull request, from pull_request webhooks. Title and refs are
+/// untrusted text. The link to a run is added in Phase 3 (docs/plans/phase-2.md, decision 2).
+model PullRequest {
+  id               String           @id @default(uuid(7)) @db.Char(36)
+  repositoryId     String           @db.Char(36)
+  repository       Repository       @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
+  number           Int
+  title            String           @db.VarChar(512)
+  state            PullRequestState
+  draft            Boolean
+  /// The collation ignores case but git doesn't: compare branch names exactly in code.
+  headRef          String           @db.VarChar(255)
+  headSha          String           @db.VarChar(64)
+  /// Differs from Repository.githubRepoId for a fork; null when the fork was deleted.
+  headRepoGithubId BigInt?
+  baseRef          String           @db.VarChar(255)
+  /// GitHub's updated_at: an event older than this is not applied.
+  githubUpdatedAt  DateTime         @db.DateTime(3)
+  createdAt        DateTime         @default(now()) @db.DateTime(3)
+  updatedAt        DateTime         @updatedAt @db.DateTime(3)
+
+  @@unique([repositoryId, number])
+  @@index([repositoryId, headSha])
+}
+
+/// One workflow run or check suite. Keyed by commit, because CI events can arrive before the
+/// pull request's. A pull request's CI status is computed from these rows, never stored.
+model CiCheck {
+  id              String     @id @default(uuid(7)) @db.Char(36)
+  repositoryId    String     @db.Char(36)
+  repository      Repository @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
+  source          CiSource
+  /// Workflow run id or check suite id.
+  externalId      BigInt
+  /// Workflow id or GitHub App id: groups runs of the same check on one commit.
+  producerId      BigInt
+  /// What triggered a workflow run (push, pull_request...). Null for check suites.
+  event           String?    @db.VarChar(64)
+  name            String     @db.VarChar(255)
+  headSha         String     @db.VarChar(64)
+  status          String     @db.VarChar(32)
+  conclusion      String?    @db.VarChar(32)
+  runAttempt      Int        @default(1)
+  githubUpdatedAt DateTime   @db.DateTime(3)
+  createdAt       DateTime   @default(now()) @db.DateTime(3)
+  updatedAt       DateTime   @updatedAt @db.DateTime(3)
+
+  @@unique([repositoryId, source, externalId])
+  @@index([repositoryId, headSha])
+}
+
+/// A GitHub deployment and its latest status. This app never deploys; it only shows these.
+model Deployment {
+  id                 String     @id @default(uuid(7)) @db.Char(36)
+  repositoryId       String     @db.Char(36)
+  repository         Repository @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
+  githubDeploymentId BigInt
+  environment        String     @db.VarChar(255)
+  ref                String     @db.VarChar(255)
+  sha                String     @db.VarChar(64)
+  state              String     @db.VarChar(32)
+  /// GitHub's status ids only grow: a status with a lower id is not applied.
+  latestStatusId     BigInt
+  statusAt           DateTime   @db.DateTime(3)
+  createdAt          DateTime   @default(now()) @db.DateTime(3)
+  updatedAt          DateTime   @updatedAt @db.DateTime(3)
+
+  @@unique([repositoryId, githubDeploymentId])
+}
+
+/// Replay protection: one row per processed delivery, written in the same transaction as its
+/// effects. The delivery id isn't covered by GitHub's signature, so the body hash is unique too.
+/// The payload is never stored.
+model WebhookDelivery {
+  id         String   @id @default(uuid(7)) @db.Char(36)
+  /// X-GitHub-Delivery, lowercase.
+  deliveryId String   @unique @db.Char(36)
+  /// SHA-256 (hex) of the raw body.
+  bodySha256 String   @unique @db.Char(64)
+  event      String   @db.VarChar(64)
+  receivedAt DateTime @default(now()) @db.DateTime(3)
+
+  @@index([receivedAt])
 }

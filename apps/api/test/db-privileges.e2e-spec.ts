@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { Prisma } from "../src/generated/prisma/client";
 import { appUserGrantStatements } from "../src/database/grants";
 import { lockActiveAdmins } from "../src/users/admin-lock";
@@ -83,6 +83,30 @@ describe("database privileges for the app user (e2e)", () => {
       expect(ids).toContain(created.id);
     } finally {
       await app.user.delete({ where: { id: created.id } });
+    }
+  });
+
+  it("can lock a repository row and write webhook data (the webhook transaction)", async () => {
+    const repository = await app.repository.create({
+      data: {
+        githubRepoId: BigInt(`0x${randomBytes(6).toString("hex")}`),
+        installationId: 1n,
+        owner: "o",
+        name: "r",
+        defaultBranch: "main",
+      },
+    });
+    const deliveryId = randomUUID();
+    try {
+      await app.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM \`Repository\` WHERE id = ${repository.id} FOR UPDATE`;
+        await tx.webhookDelivery.create({
+          data: { deliveryId, bodySha256: randomBytes(32).toString("hex"), event: "ping" },
+        });
+      });
+    } finally {
+      await app.webhookDelivery.deleteMany({ where: { deliveryId } });
+      await app.repository.delete({ where: { id: repository.id } });
     }
   });
 
