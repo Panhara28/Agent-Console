@@ -1,8 +1,9 @@
 # Changes to the agent's guardrails, CI/CD and deploy files need review from these owners.
-# TODO: replace with your GitHub usernames or teams, then enable
-# "Require review from Code Owners" in the branch protection for main.
+# Do not enable "Require review from Code Owners" while there is only one maintainer:
+# GitHub won't let you approve your own PRs, so every PR touching these paths would be blocked.
+# Enable it when a second reviewer joins (see docs/follow-ups.md).
 
-/.claude/            @your-org/platform-leads
-/CLAUDE.md           @your-org/platform-leads
-/.github/            @your-org/platform-leads
-/deploy/             @your-org/platform-leads
+/.claude/            @Panhara28
+/CLAUDE.md           @Panhara28
+/.github/            @Panhara28
+/deploy/             @Panhara28
