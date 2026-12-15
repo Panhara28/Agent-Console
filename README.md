@@ -149,6 +149,16 @@ If the database is busy (a row lock held for more than 3 s, an expired transacti
 - `@SkipCsrf()` is only allowed on a handler that also carries `@UseGuards(WebhookSignatureGuard)`; a unit test fails the build otherwise.
 - Test fixtures are real GitHub payloads (`apps/api/test/fixtures/github`). To try it with a real App, see `docs/github-app-smoke-test.md`.
 
+### Pull requests from forks
+
+- **Never approve workflow runs on fork PRs.** A fork PR brings its own copy of the workflows, so an approved run could report any result it likes, including a fake "Fork guard" pass. To accept outside work, read it first, close the fork PR, then push the work to a branch in this repo with a new commit on top and open a PR from there. (Checks belong to a commit, so two PRs with the same commit share them.)
+- **Fork guard** (`fork-guard.yml`) fails every PR from outside this repo. It runs `main`'s copy on `pull_request_target`, so the PR can't change it. GitHub blocks that event in public repos unless a policy allows it: Settings → Actions → Policies, an active policy for `.github/workflows/fork-guard.yml` that allows only `pull_request_target`.
+
+### Claude security review check
+
+- It fails on a BLOCK verdict, on any HIGH or CRITICAL finding, and when the PR doesn't target `main`. Read the report, then fix the problem or explain the false positive in a new commit. Don't just re-run it.
+- Changing a PR's base branch restarts both Claude reviews (`restart-reviews.yml`). Editing the title or description doesn't, and leaves their results as they are. After pointing a PR at `main`, push a new commit before merging: until then its checks may have used the old base's workflow files.
+
 ### Logging rule
 
 Never log request or response objects, headers or cookies: the refresh cookie is sent with every API request. ESLint enforces this in `apps/api/src`, and `apps/api/test/log-hygiene.e2e-spec.ts` sends recognisable values through every kind of request and fails if any of them shows up in logs or responses. Don't add request-logging middleware without a reviewed redaction list.

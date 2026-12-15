@@ -5,6 +5,7 @@ name: Claude Code Review
 on:
   pull_request:
     # Not ready_for_review: drafts are reviewed too, so it would only review the same commit twice.
+    # Not edited either: restart-reviews.yml explains why.
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -31,6 +32,7 @@ jobs:
       required_read: ${{ steps.coverage.outputs.required_read }}
       required_total: ${{ steps.coverage.outputs.required_total }}
       unread_required: ${{ steps.coverage.outputs.unread_required }}
+      base_ref: ${{ steps.base.outputs.ref }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -38,20 +40,31 @@ jobs:
           fetch-depth: 0 # the review diffs against the base branch
           persist-credentials: false
       - name: Point origin/HEAD at the PR base branch
+        id: base
         env:
-          BASE_REF: ${{ github.base_ref }}
-        run: git remote set-head origin "$BASE_REF"
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          # From the API: a re-run still has the event from before the base changed.
+          ref="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq .base.ref)"
+          git remote set-head origin "$ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - name: Prepare the read check
         id: prepare
         env:
-          BASE_REF: ${{ github.base_ref }}
+          BASE_REF: ${{ steps.base.outputs.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           # Outside the checkout. The count step checks that nothing changed it.
           dir="$RUNNER_TEMP/read-check"
           mkdir "$dir"
+          # Git prefers a tag named "origin/main" over the branch, which would empty this diff and
+          # Claude's. No tags here, and none from later fetches. The count step checks again.
+          git config remote.origin.tagOpt --no-tags
+          git for-each-ref --format='delete %(refname)' refs/tags | git update-ref --stdin
           git diff --raw -z --no-renames --diff-filter=d --ignore-submodules=none \
-            "origin/${BASE_REF}...${HEAD_SHA}" > "$dir/changed"
+            "refs/remotes/origin/${BASE_REF}...${HEAD_SHA}" > "$dir/changed"
 
           # One entry per changed file that still exists. "open" is where Claude finds the PR's
           # version: the action puts the base branch's copy of these config paths in the checkout
@@ -231,6 +244,10 @@ jobs:
             echo "::error::The read check's files changed while Claude ran."
             exit 1
           fi
+          if [ -n "$(git for-each-ref refs/tags)" ]; then
+            echo "::error::A git tag appeared while Claude ran. It could hide changes from the review."
+            exit 1
+          fi
           jq -n --slurpfile log "$EXECUTION_FILE" --slurpfile files "$dir/files.json" \
             --arg root "$GITHUB_WORKSPACE" -f "$dir/unread.jq" > "$dir/unread.json"
           jq -r --slurpfile unread "$dir/unread.json" '
@@ -246,8 +263,8 @@ jobs:
   # No checkout, and the script stays inline: files outside .github/workflows can be changed
   # without GitHub's workflows permission. claude-review.test.sh tests it, and checks that both
   # review workflows have the same copy.
-  # Posts the report. Fails if it is missing or empty, if posting fails, or if
-  # Claude did not read every required file.
+  # Posts the report. Fails if it is missing or empty, if posting fails, if Claude did not read
+  # every required file, or if the base branch changed since the review.
   review:
     name: Claude code review
     needs: analysis
@@ -268,6 +285,9 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           ANALYSIS_RESULT: ${{ needs.analysis.result }}
+          REVIEWED_BASE: ${{ needs.analysis.outputs.base_ref }}
+          REQUIRED_BASE: "" # any branch
+          CHECK_VERDICT: ""
           # Untrusted: the report can quote PR content. Never expand it inside run:.
           STRUCTURED_OUTPUT: ${{ needs.analysis.outputs.structured_output }}
           FILES_READ: ${{ needs.analysis.outputs.files_read }}
@@ -292,7 +312,7 @@ jobs:
           # comments over 65536 characters.
           report="$(jq -r '
             .report | strings | select(test("\\S")) | gsub("@"; "@\u200b")
-            | if length > 50000 then .[:50000] + "\n\n_(Report cut at 50000 characters.)_" else . end
+            | if length > 45000 then .[:45000] + "\n\n_(Report cut at 45000 characters.)_" else . end
           ' <<< "$STRUCTURED_OUTPUT" 2> /dev/null)" || report=""
 
           if [ -z "$report" ]; then
@@ -318,11 +338,52 @@ jobs:
           if [ "$REQUIRED_READ" != "?" ] && [ "$REQUIRED_READ" = "$REQUIRED_TOTAL" ]; then
             required_unread=""
           fi
+
+          # The review only counts for the base branch it compared with.
+          base_problem=""
+          current_base="$(gh api "repos/${GH_REPO}/pulls/${PR_NUMBER}" --jq .base.ref)" || current_base=""
+          if [ -z "$current_base" ] || [ "$current_base" != "$REVIEWED_BASE" ]; then
+            base_problem="the PR's base branch is not the one that was reviewed. It changed during the review, or could not be read."
+          elif [ -n "$REQUIRED_BASE" ] && [ "$current_base" != "$REQUIRED_BASE" ]; then
+            base_problem="the PR does not target ${REQUIRED_BASE}. Changing its base branch runs the review again."
+          fi
+
+          # pass, fail or invalid. Decided from the severities too, not only from the verdict.
+          verdict="pass"
+          serious='(.severity == "HIGH" or .severity == "CRITICAL")'
+          if [ -n "$CHECK_VERDICT" ]; then
+            verdict="$(jq -rs '
+              if length != 1 then "invalid" else .[0]
+              | if (.verdict | IN("PASS", "PASS_WITH_NOTES", "BLOCK")) and (.findings | type == "array")
+                and all(.findings[]; type == "object" and (.severity | IN("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")))
+              then if .verdict == "BLOCK" or any(.findings[]; '"$serious"') then "fail" else "pass" end
+              else "invalid" end end' <<< "$STRUCTURED_OUTPUT" 2> /dev/null)" || verdict="invalid"
+          fi
+          [[ "$verdict" =~ ^(pass|fail)$ ]] || verdict="invalid"
+          blocked="found a HIGH or CRITICAL problem, or its verdict is BLOCK. Read the report, then fix the problem or explain the false positive in a new commit. Do not just re-run this check."
           {
             echo "## ${REVIEW_NAME}"
             echo
             echo "Reviewed commit ${HEAD_SHA}: ${coverage}. ([workflow run](${RUN_URL}))"
             echo
+            if [ "$verdict" = "fail" ]; then
+              echo "> [!CAUTION]"
+              echo "> This check fails: the review ${blocked}"
+              echo
+              # In code spans, and without the characters that could end one.
+              jq -r '[.findings[] | select('"$serious"')][:20][]
+                | "- \(.severity): `" + ("\(.title) (\(.location))" | gsub("[`\\p{Cc}]"; "?") | .[:300]) + "`"' <<< "$STRUCTURED_OUTPUT"
+              echo
+            elif [ "$verdict" = "invalid" ]; then
+              echo "> [!CAUTION]"
+              echo "> This check fails: the review has no valid verdict and list of findings."
+              echo
+            fi
+            if [ -n "$base_problem" ]; then
+              echo "> [!CAUTION]"
+              echo "> This check fails: ${base_problem}"
+              echo
+            fi
             if [ "$status" != "completed" ] || [ "$FILES_READ" = "?" ] || [ "$FILES_READ" != "$FILES_TOTAL" ]; then
               echo "::warning::${REVIEW_NAME}: incomplete, ${coverage}." >&2
               echo "> [!WARNING]"
@@ -349,5 +410,18 @@ jobs:
 
           if [ -n "$required_unread" ]; then
             echo "::error::${REVIEW_NAME}: read ${REQUIRED_READ} of ${REQUIRED_TOTAL} required files in full."
+            exit 1
+          fi
+
+          if [ -n "$base_problem" ]; then
+            echo "::error::${REVIEW_NAME}: ${base_problem}"
+            exit 1
+          fi
+
+          if [ "$verdict" = "invalid" ]; then
+            echo "::error::${REVIEW_NAME}: no valid verdict and list of findings."
+            exit 1
+          elif [ "$verdict" = "fail" ]; then
+            echo "::error::${REVIEW_NAME} ${blocked}"
             exit 1
           fi

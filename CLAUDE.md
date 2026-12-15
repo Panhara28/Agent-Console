@@ -21,6 +21,8 @@ The product spec is in `BUILD_PROMPT.md`. Detailed procedures live in `.claude/s
 5. Never add a dependency that isn't in `BUILD_PROMPT.md` without asking first.
 6. The agent worker must never use `--dangerously-skip-permissions` or `bypassPermissions`, must always pass an explicit `--allowedTools` list, must never call a GitHub merge API, and must never receive production secrets.
 7. If a requirement is unclear or a change is risky, stop and ask before coding.
+8. When the "Claude security review" check fails on a HIGH or CRITICAL finding or a BLOCK verdict, read the report, then fix the problem or explain the false positive in a new commit. Never just re-run the check.
+9. Never approve workflow runs on fork PRs.
 
 ## Standard workflow (summary)
 
