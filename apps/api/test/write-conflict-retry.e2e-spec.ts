@@ -72,6 +72,8 @@ describe("deadlock retry for admin changes (e2e)", () => {
     name: string;
     send: (actorCookie: string, targetId: string) => request.Test;
     targetDisabled: boolean;
+    /** The audit row a successful request writes (exactly once, despite the retry). */
+    action: "user.role_changed" | "user.disabled" | "user.enabled";
   };
   const scenarios: Scenario[] = [
     {
@@ -79,22 +81,25 @@ describe("deadlock retry for admin changes (e2e)", () => {
       send: (cookie, id) =>
         sendJson(app, "patch", `/users/${id}/role`, { role: "operator" }, cookie),
       targetDisabled: false,
+      action: "user.role_changed",
     },
     {
       name: "disable",
       send: (cookie, id) => postJson(app, `/users/${id}/disable`, {}, cookie),
       targetDisabled: false,
+      action: "user.disabled",
     },
     {
       name: "enable",
       send: (cookie, id) => postJson(app, `/users/${id}/enable`, {}, cookie),
       targetDisabled: true,
+      action: "user.enabled",
     },
   ];
 
   it.each(scenarios)(
     "a $name that loses a deadlock is retried and ends 200 or 409, never 500",
-    async ({ send, targetDisabled }) => {
+    async ({ send, targetDisabled, action }) => {
       // An id that sorts before every active-admin index entry, including entries earlier tests
       // left delete-marked and not yet purged (a locking scan still locks those). Promoting an
       // older account does the same in production.
@@ -147,6 +152,11 @@ describe("deadlock retry for admin changes (e2e)", () => {
       expect(await deadlocks()).toBeGreaterThan(before); // a deadlock really happened
       expect([200, 409]).toContain(status);
       expect(res.status).not.toBe(500);
+      // The rolled-back try left nothing behind and the retry didn't write twice.
+      const rows = await prisma.auditLog.count({
+        where: { action, targetId: target.userId, actorId: b.userId },
+      });
+      expect(rows).toBe(res.status === 200 ? 1 : 0);
     },
   );
 });

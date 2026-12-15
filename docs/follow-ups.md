@@ -67,6 +67,11 @@ Done in Phase 1b (see `docs/plans/phase-1b.md`):
 - [x] **Login racing a disable** (from the 1c security review): login now re-checks `disabledAt` under a row lock in the transaction that creates the session.
 - [x] **Login racing a password change:** login re-checks the password hash under the same row lock and verifies again if it changed.
 - [x] **Deadlock retries** (1b INFO #3): measured that a deadlock inside a raw query reaches Prisma 7 with the MariaDB adapter as `P2010` (driver error 1213), not `P2034`. `retryOnWriteConflict` now retries both, up to 3 tries with jitter (`write-conflict-retry.e2e-spec.ts`). Lock wait timeouts (1205) are not retried.
+- [ ] From the review of the index and deadlock-retry PR (all optional, none reachable as a bug today):
+  - Wrap login and password change in `retryOnWriteConflict` too. No deadlock path was found for either (every writer locks the user's row first), but any 1213 there would be a 500. A retry is safe: tokens, session and audit row are all in the transaction.
+  - Login's second argon2 verify (only when the hash changed since the first check) runs under the user's row lock, inside the default 5 s interactive-transaction timeout. Consider an explicit timeout, or re-verifying outside the lock and looping once.
+  - Password change's compare-and-swap is on hash equality, so a login that upgrades argon2 parameters at the same moment makes the change return 409 (the owner retries). Could compare by "current hash verifies" instead.
+  - Login race tests cover only "the change commits first"; add the other order (login holds the row lock, a disable or password change waits, then revokes the new session).
 
 ## Phase 4 (web)
 

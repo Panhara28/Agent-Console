@@ -18,8 +18,10 @@ export interface LockedUser {
  * index entries, and the gaps at both ends of that index range, not the whole table (pinned by
  * test/admin-lock-scope.e2e-spec.ts). `role` is an ENUM, stored in the index by its position
  * (viewer < operator < approver < admin), and NULL `disabledAt` sorts first, so the gap below the
- * range borders the last active approver: creating, demoting to, or enabling an approver may wait
- * the few milliseconds the lock is held. On a very small table the optimizer may still choose a
+ * range borders the index entry just below (admin, NULL): the highest-dated disabled approver if
+ * there is one, otherwise the last active approver. A change that lands in that gap (for example
+ * creating or enabling an approver when no approver is disabled) may wait the few milliseconds
+ * the lock is held. On a very small table the optimizer may still choose a
  * full scan and lock every row, as before the index; that is just as correct, only wider.
  *
  * Order and deadlocks: every caller takes these locks first, in index order, so concurrent admin
