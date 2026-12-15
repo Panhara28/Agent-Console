@@ -1,6 +1,6 @@
 import { createAppAuth } from "@octokit/auth-app";
 import { request as octokitRequest } from "@octokit/request";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Logger } from "@nestjs/common";
 import { z } from "zod";
 import { APP_CONFIG } from "../config/config.module";
 import type { AppConfig } from "../config/env";
@@ -9,12 +9,20 @@ import { IdSchema, RefSchema } from "./events/fields";
 export const GITHUB_API = "https://api.github.com";
 /** Per call, response body included. */
 export const GITHUB_TIMEOUT_MS = 5_000;
+/** The answers we read are a few KB. Larger ones are refused before they fill the memory. */
+export const GITHUB_MAX_RESPONSE_BYTES = 1024 * 1024;
 
 /** Injection token for the fetch used to reach GitHub. Tests replace it; nothing else does. */
 export const GITHUB_FETCH = Symbol("GITHUB_FETCH");
 export type Fetch = typeof globalThis.fetch;
 
-export type GitHubFailure = "not_found" | "redirected" | "refused" | "unavailable";
+export type GitHubFailure =
+  | "not_found"
+  | "redirected"
+  | "refused"
+  | "unavailable"
+  /** GitHub answered for another repository than the one the token covers. */
+  | "mismatch";
 
 /**
  * The only error this client throws. It never carries Octokit's error, which holds the request
@@ -33,9 +41,23 @@ export class GitHubError extends Error {
 
 class RedirectRefused extends Error {}
 
+/** Reads the whole body here, because Octokit hides a body that breaks off and has no size limit. */
+async function readBody(response: Response): Promise<Buffer> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  // Leaving the loop early cancels the stream.
+  for await (const chunk of response.body ?? []) {
+    size += chunk.byteLength;
+    if (size > GITHUB_MAX_RESPONSE_BYTES) throw new Error("GitHub's response is too large");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 /**
- * Wraps fetch so every call goes to GITHUB_API, has a deadline and never follows a redirect: the
- * request carries a credential, and a redirect means the repository was renamed or moved.
+ * Wraps fetch so every call goes to GITHUB_API, has a deadline and a size limit, and never follows
+ * a redirect: the request carries a credential, and a redirect means the repository was renamed
+ * or moved.
  */
 export function guardedFetch(fetch: Fetch, timeoutMs = GITHUB_TIMEOUT_MS): Fetch {
   return async (input, init) => {
@@ -50,7 +72,11 @@ export function guardedFetch(fetch: Fetch, timeoutMs = GITHUB_TIMEOUT_MS): Fetch
       await response.body?.cancel();
       throw new RedirectRefused();
     }
-    return response;
+    const body = await readBody(response);
+    return new Response(body.length > 0 ? body : null, {
+      status: response.status,
+      headers: response.headers,
+    });
   };
 }
 
@@ -97,11 +123,12 @@ export interface GitHubRepository {
 }
 
 /**
- * Calls GitHub as the App. The only file that imports Octokit. No retries, and no token is kept:
- * each one is requested for a single call and dropped.
+ * Calls GitHub as the App. The only file that imports Octokit. No retries, and no token is kept
+ * after the call it was requested for (identical concurrent calls may share one).
  */
 @Injectable()
 export class GitHubAppClient {
+  private readonly logger = new Logger("GitHub");
   private readonly request: typeof octokitRequest;
   private readonly auth: ReturnType<typeof createAppAuth> | undefined;
   private readonly slug: string | undefined;
@@ -110,7 +137,11 @@ export class GitHubAppClient {
     this.request = octokitRequest.defaults({
       baseUrl: GITHUB_API,
       headers: { "user-agent": "agent-console", "x-github-api-version": "2022-11-28" },
-      request: { fetch: guardedFetch(fetch) },
+      request: {
+        fetch: guardedFetch(fetch),
+        // Octokit writes deprecation notices to the console, with the URL.
+        log: { warn: () => this.logger.warn("GitHub marked an API call we use as deprecated") },
+      },
     });
     const { GITHUB_APP_ID: appId, GITHUB_APP_PRIVATE_KEY_BASE64: key } = config;
     this.slug = config.GITHUB_APP_SLUG;
@@ -164,18 +195,30 @@ export class GitHubAppClient {
     name: string,
   ): Promise<GitHubRepository> {
     try {
-      const { token } = await this.appAuth({
+      const { token, repositoryIds } = await this.appAuth({
         type: "installation",
         installationId,
         repositoryNames: [name],
         permissions: { metadata: "read" },
       });
+      if (!token) throw new GitHubError("unavailable");
       const { data } = await this.request("GET /repos/{owner}/{repo}", {
         owner,
         repo: name,
         headers: { authorization: `bearer ${token}` },
       });
       const found = RepositorySchema.parse(data);
+      // The calls are tied together only by name, which can change hands between them. Accept
+      // only the one repository the token covers, under the name that was checked.
+      const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+      if (
+        repositoryIds?.length !== 1 ||
+        repositoryIds[0] !== found.id ||
+        !same(found.owner.login, owner) ||
+        !same(found.name, name)
+      ) {
+        throw new GitHubError("mismatch");
+      }
       return {
         id: found.id,
         owner: found.owner.login,

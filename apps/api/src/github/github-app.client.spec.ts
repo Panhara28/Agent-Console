@@ -1,7 +1,16 @@
 import { createVerify, generateKeyPairSync } from "node:crypto";
+import { createServer, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { inspect } from "node:util";
+import { Logger } from "@nestjs/common";
 import type { AppConfig } from "../config/env";
-import { type Fetch, GitHubAppClient, GitHubError, guardedFetch } from "./github-app.client";
+import {
+  type Fetch,
+  GITHUB_MAX_RESPONSE_BYTES,
+  GitHubAppClient,
+  GitHubError,
+  guardedFetch,
+} from "./github-app.client";
 import { APP_EVENTS, APP_PERMISSIONS } from "./installation-rules";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -53,7 +62,13 @@ const installation = {
   permissions: APP_PERMISSIONS,
   events: APP_EVENTS,
 };
-const issueToken = () => json(201, { token: TOKEN, expires_at: "2030-01-01T00:00:00Z" });
+const issueToken = (over: object = {}) =>
+  json(201, {
+    token: TOKEN,
+    expires_at: "2030-01-01T00:00:00Z",
+    repositories: [{ id: 9, name: "Hello" }],
+    ...over,
+  });
 const repository = { id: 9, name: "Hello", owner: { login: "Octo" }, default_branch: "main" };
 
 async function failureOf(run: Promise<unknown>): Promise<GitHubError> {
@@ -94,7 +109,7 @@ describe("GitHubAppClient", () => {
 
   it("reads a repository with a token for that repository's metadata only, never reused", async () => {
     const { calls, client } = fakeGitHub({
-      [TOKENS]: issueToken,
+      [TOKENS]: () => issueToken(),
       [READ]: () => json(200, repository),
     });
     for (let i = 0; i < 2; i++) {
@@ -141,9 +156,44 @@ describe("GitHubAppClient", () => {
   );
 
   it("doesn't leak the token when reading the repository fails", async () => {
-    const { client } = fakeGitHub({ [TOKENS]: issueToken, [READ]: () => json(500, {}) });
+    const { client } = fakeGitHub({ [TOKENS]: () => issueToken(), [READ]: () => json(500, {}) });
     const err = await failureOf(client.readRepository(77, "octo", "hello"));
     expect(inspect(err, { depth: 10, showHidden: true })).not.toContain(TOKEN);
+  });
+
+  it.each<[string, object, string]>([
+    ["no repository", { repositories: undefined }, "mismatch"],
+    ["another repository", { repositories: [{ id: 10, name: "Hello" }] }, "mismatch"],
+    [
+      "two repositories",
+      {
+        repositories: [
+          { id: 9, name: "Hello" },
+          { id: 10, name: "x" },
+        ],
+      },
+      "mismatch",
+    ],
+    ["no token value", { token: undefined }, "unavailable"],
+  ])("refuses a token answer with %s", async (_name, over, failure) => {
+    const { client } = fakeGitHub({
+      [TOKENS]: () => issueToken(over),
+      [READ]: () => json(200, repository),
+    });
+    expect(await failureOf(client.readRepository(77, "octo", "hello"))).toMatchObject({ failure });
+  });
+
+  it("logs GitHub's deprecation notices through our logger, without the URL", async () => {
+    const consoleWarn = jest.spyOn(console, "warn").mockImplementation();
+    const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation();
+    const { client } = fakeGitHub({
+      [FIND]: () => json(200, installation, { deprecation: "true", sunset: "canary" }),
+    });
+    await client.findInstallation("octo", "hello");
+    expect(consoleWarn).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([["GitHub marked an API call we use as deprecated"]]);
+    consoleWarn.mockRestore();
+    warn.mockRestore();
   });
 
   it("is off without the App's settings", () => {
@@ -168,6 +218,43 @@ describe("guardedFetch", () => {
     const fetch = jest.fn();
     await expect(guardedFetch(fetch)(url)).rejects.toThrow("outside the GitHub API");
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  describe("with a real server", () => {
+    let server: Server;
+    let local: Fetch;
+    let reply: (res: ServerResponse) => unknown;
+
+    beforeAll(async () => {
+      server = createServer((_req, res) => reply(res));
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address() as AddressInfo;
+      // The guard allows only GitHub's address, so the test redirects the call underneath it.
+      local = (_input, init) => globalThis.fetch(`http://127.0.0.1:${port}/`, init);
+    });
+
+    afterAll(() => {
+      server.closeAllConnections();
+      return new Promise((resolve) => server.close(resolve));
+    });
+
+    it("the timeout covers a body that stalls after the headers", async () => {
+      reply = (res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.write('{"id":');
+      };
+      await expect(guardedFetch(local, 200)("https://api.github.com/")).rejects.toMatchObject({
+        name: "TimeoutError",
+      });
+    });
+
+    it("refuses a response over the size limit", async () => {
+      reply = (res) => res.end("x".repeat(GITHUB_MAX_RESPONSE_BYTES + 1));
+      await expect(guardedFetch(local)("https://api.github.com/")).rejects.toThrow("too large");
+      reply = (res) => res.end("x".repeat(GITHUB_MAX_RESPONSE_BYTES));
+      const response = await guardedFetch(local)("https://api.github.com/");
+      expect((await response.text()).length).toBe(GITHUB_MAX_RESPONSE_BYTES);
+    });
   });
 
   it("gives up after the timeout", async () => {

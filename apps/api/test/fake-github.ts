@@ -54,10 +54,22 @@ export class FakeGitHub {
     this.credentials.add(authorization.replace(/^bearer /i, ""));
     const replaced = await this.intercept?.(call);
     if (replaced) return replaced;
-    if (/^POST \/app\/installations\/\d+\/access_tokens$/.test(call)) {
+    const issuing = /^POST \/app\/installations\/(\d+)\/access_tokens$/.exec(call);
+    if (issuing) {
+      const { repositories = [] } = JSON.parse(String(init?.body)) as { repositories?: string[] };
+      const covered = [...this.repositories.values()].filter(
+        (r) =>
+          r.installation?.id === Number(issuing[1]) &&
+          repositories.some((name) => name.toLowerCase() === r.name.toLowerCase()),
+      );
+      if (covered.length !== repositories.length) return json(422, { message: "Unprocessable" });
       const token = `${this.tokenPrefix}-${randomInt(1, 2 ** 47)}`;
       this.credentials.add(token);
-      return json(201, { token, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+      return json(201, {
+        token,
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        repositories: covered.map(({ id, name }) => ({ id, name })),
+      });
     }
     const [, owner, name, rest] =
       /^GET \/repos\/([^/]+)\/([^/]+)(\/installation)?$/.exec(call) ?? [];
