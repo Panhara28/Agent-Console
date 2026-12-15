@@ -36,6 +36,10 @@ model User {
   createdAt    DateTime  @default(now()) @db.DateTime(3)
   updatedAt    DateTime  @updatedAt @db.DateTime(3)
   sessions     Session[]
+
+  /// Serves the active-admin lock (src/users/admin-lock.ts): `WHERE role = 'admin' AND
+  /// disabledAt IS NULL ... FOR UPDATE` then locks only the matching rows, not the whole table.
+  @@index([role, disabledAt])
 }
 
 /// One login. Holds the hash of the current access token; refresh tokens rotate within it.

@@ -87,7 +87,7 @@ const admins = await tx.$queryRaw<{ id: string }[]>`
 Role change and disable run in `prisma.$transaction(fn)` (REPEATABLE READ):
 
 1. Self check (`actor.userId === id` → 403) before the transaction.
-2. Lock the active admins. Without an index on `role`, InnoDB scans the clustered index and locks rows in primary-key order, so concurrent transactions queue instead of deadlocking. `FOR UPDATE` is a current read, so after waiting it sees the committed result.
+2. Lock the active admins. Without an index on `role`, InnoDB scans the clustered index and locks rows in primary-key order, so concurrent transactions queue instead of deadlocking. _(Later changed: the `User(role, disabledAt)` index narrows the lock to the admin index range; deadlocks that can then occur are retried. See `apps/api/src/users/admin-lock.ts`.)_ `FOR UPDATE` is a current read, so after waiting it sees the committed result.
 3. Re-check that the **actor** is still in the locked admin set; if not, 403.
 4. `SELECT id, role, disabledAt … WHERE id = ? FOR UPDATE` for the target; not found → 404.
 5. If the change removes an active admin from the set and `admins.length <= 1` → 409.
