@@ -1,0 +1,74 @@
+# Runs both Claude reviews again when a PR's base branch changes, because they review the diff
+# against the base.
+# The review workflows must not listen to "edited" themselves: a title edit would start a run whose
+# review job is skipped, and GitHub counts a skipped required check as passed.
+# If this fails, nothing gets through: the security review only passes for the base it reviewed.
+name: Restart reviews
+
+on:
+  pull_request:
+    types: [edited]
+
+permissions: {}
+
+concurrency:
+  # A title edit must not cancel a restart that is waiting.
+  group: restart-reviews-${{ github.event.pull_request.number }}-${{ github.event.changes.base && 'base' || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  restart:
+    name: Restart reviews after a base change
+    # Not on fork PRs. Their token is read-only anyway, so they couldn't restart anything.
+    if: github.event.changes.base && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: write # to re-run the two review workflows
+      pull-requests: read
+    steps:
+      - name: Re-run the reviews of the current commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REPO_ID: ${{ github.repository_id }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          POLL_SECONDS: 15
+        run: |
+          head_sha() { gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq .head.sha; }
+          sha="$(head_sha)"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Could not read the PR's current commit."; exit 1; }
+
+          # The newest run of one workflow for this commit, only if it belongs to this PR alone.
+          # A fork PR can have the same commit, so runs from other repos are left out first.
+          newest_run() { # newest_run <workflow file>
+            gh api "repos/${REPO}/actions/workflows/$1/runs?event=pull_request&head_sha=${sha}&per_page=100" \
+              | jq -r --arg sha "$sha" --argjson pr "$PR_NUMBER" --argjson repo "$REPO_ID" '
+                  [.workflow_runs[] | select(.head_sha == $sha and .event == "pull_request" and .head_repository.id == $repo)] | max_by(.run_number)
+                  | select([.pull_requests[]?.number] == [$pr]) | "\(.id) \(.status)"'
+          }
+
+          failed=""
+          for workflow in security.yml claude-code-review.yml; do
+            # A run that is still going can't be re-run. Waits for it, at most 20 minutes.
+            for _ in $(seq 80); do
+              run="$(newest_run "$workflow")"
+              [ -n "$run" ] && [ "${run#* }" != "completed" ] || break
+              sleep "$POLL_SECONDS"
+            done
+            now="$(head_sha)"
+            [[ "$now" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Could not read the PR's current commit."; exit 1; }
+            if [ "$now" != "$sha" ]; then
+              echo "The PR has a new commit, which gets its own reviews."
+              exit 0
+            fi
+            id="${run%% *}"
+            if [[ "$id" =~ ^[0-9]+$ ]] && [ "${run#* }" = "completed" ] \
+              && gh api --silent -X POST "repos/${REPO}/actions/runs/${id}/rerun"; then
+              echo "Restarted ${workflow}, run ${id}, for commit ${sha}."
+            else
+              echo "::error::Could not restart ${workflow} for commit ${sha}. Push a new commit to get a review."
+              failed=1
+            fi
+          done
+          [ -z "$failed" ]

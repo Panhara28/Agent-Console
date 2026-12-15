@@ -1,0 +1,33 @@
+# Required check on main: fails PRs from outside this repo.
+# pull_request_target runs main's copy of this file, so a PR can't change it. That is only safe
+# because nothing here checks out or runs PR code: it reads one number from the API. Keep it so.
+# GitHub blocks this event in public repos unless an Actions policy allows it (see README).
+name: Fork guard
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  fork-guard:
+    name: Fork guard # required check on main: keep this name, and never give this job an if:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check where the PR comes from
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REPO_ID: ${{ github.repository_id }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          # An id, not a name: names can be changed. Empty when the source repo was deleted.
+          head_id="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.repo.id // ""')"
+          if [ -z "$REPO_ID" ] || [ "$head_id" != "$REPO_ID" ]; then
+            echo "::error::external PR: needs manual review. Never approve its workflow runs. See README, \"Pull requests from forks\"."
+            exit 1
+          fi
+          echo "The PR comes from this repo."
