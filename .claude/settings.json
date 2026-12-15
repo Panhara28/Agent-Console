@@ -31,7 +31,9 @@
       "Bash(docker run *)",
       "Bash(pnpm add *)",
       "Bash(pnpm install *)",
-      "Bash(pnpm --filter api prisma migrate *)"
+      "Bash(pnpm --filter api prisma migrate *)",
+      "Bash(npx *)",
+      "Bash(pnpm dlx *)"
     ],
     "deny": [
       "Read(./.env)",
