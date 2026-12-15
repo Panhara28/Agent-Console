@@ -1,7 +1,7 @@
 import { Body, Controller, HttpCode, HttpStatus, Post, Req, UseGuards } from "@nestjs/common";
 import { z } from "zod";
 import { Audited, Public, SkipCsrf } from "../access/access.decorators";
-import { headerValue, type HttpRequest } from "../common/http";
+import { clientInfo, headerValue, type HttpRequest } from "../common/http";
 import { ZodValidationPipe } from "../common/zod-validation.pipe";
 import { WebhookSignatureGuard } from "./webhook-signature.guard";
 import { type WebhookResult, WebhookService } from "./webhook.service";
@@ -24,10 +24,13 @@ export class WebhookController {
     @Body(new ZodValidationPipe(RawBodySchema)) body: Buffer,
     @Req() req: HttpRequest,
   ): Promise<WebhookResult> {
-    return this.webhooks.handle({
-      body,
-      event: headerValue(req, "x-github-event"),
-      deliveryId: headerValue(req, "x-github-delivery"),
-    });
+    return this.webhooks.handle(
+      {
+        body,
+        event: headerValue(req, "x-github-event"),
+        deliveryId: headerValue(req, "x-github-delivery"),
+      },
+      clientInfo(req),
+    );
   }
 }

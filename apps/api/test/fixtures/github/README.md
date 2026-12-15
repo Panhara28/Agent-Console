@@ -2,7 +2,7 @@
 
 Real example payloads captured by GitHub's own SDK project, copied unchanged from
 [octokit/webhooks](https://github.com/octokit/webhooks/tree/aa80c24a3f55354465b8b1438d33dd5602956d0d/payload-examples/api.github.com)
-at commit `aa80c24` (MIT License, Copyright (c) 2019 Octokit contributors).
+at commit `aa80c24`, under the MIT License in `LICENSE`.
 
 | File                                        | Source                                             |
 | ------------------------------------------- | -------------------------------------------------- |
