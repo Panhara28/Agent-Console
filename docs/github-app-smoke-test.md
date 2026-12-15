@@ -47,6 +47,25 @@ Set `GITHUB_WEBHOOK_SECRET` in your shell without saving it in the history (`rea
 pnpm build && pnpm --filter api start
 ```
 
+For the private key, with `KEY_FILE` set to the downloaded file: `export GITHUB_APP_PRIVATE_KEY_BASE64="$(base64 < "$KEY_FILE" | tr -d '\n')"`.
+
+In a second shell, sign in as an admin (create one with `admin:create`, see the README). `call` sends the headers the API requires, so `WEB_ORIGIN` must be `http://localhost:3000` here:
+
+```bash
+API=http://localhost:4000
+JAR=$(mktemp)
+call() { curl -sS -b "$JAR" -c "$JAR" -H 'Origin: http://localhost:3000' -H 'Content-Type: application/json' -w '\n%{http_code}\n' "$@"; }
+read -r EMAIL
+read -rs PASSWORD
+printf '{"email":"%s","password":"%s"}' "$EMAIL" "$PASSWORD" | call "$API/auth/login" -d @-
+unset PASSWORD
+
+call "$API/repositories" -d '{"owner":"<owner>","name":"<repo>"}'   # connect
+call "$API/repositories"                                            # list, with the ids
+call "$API/repositories/<id>/pull-requests"                         # PRs with ciStatus
+call "$API/repositories/<id>/disable" -d '{}'                       # disable
+```
+
 ## 4. Connect the throwaway repository
 
 1. Create a private repository with a README and a small GitHub Actions workflow that runs on `pull_request`. For the deployment check, give one job an `environment: smoke`.
@@ -54,7 +73,7 @@ pnpm build && pnpm --filter api start
 3. Install the App on that repository only, then call `POST /repositories` again. Expect **2xx**.
 4. 2b, least privilege: give the App one extra permission (for example Administration: read), accept it on the installation, and connect again. Expect **409**. Remove it, accept, and connect again. Expect **2xx**.
 
-Before 2b exists there is no connect endpoint, so every delivery below answers `ignored`. That still proves the signature check works against real GitHub.
+5. Rename the repository on GitHub and connect it under its **old** name. Expect **404** saying it was renamed or moved. Connect it under the new name: **200**, with the same `id`.
 
 ## 5. Check the events
 
@@ -64,7 +83,7 @@ After each action, look at the App's settings, Advanced, Recent Deliveries. Ever
 | --- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 1   | Create the App                                                                                          | `ping`: 200 `ignored`                                                                                                                                                                                                                                                                                              |
 | 2   | Open a pull request                                                                                     | `pull_request` `opened`: `processed`; one `PullRequest` row, `open`, with the right branch and SHA                                                                                                                                                                                                                 |
-| 3   | Wait for the workflow                                                                                   | `workflow_run` events: `processed`; one `CiCheck` row ending `completed`. No second row for Actions from `check_suite` (it answers `ignored`)                                                                                                                                                                      |
+| 3   | Wait for the workflow                                                                                   | `workflow_run` events: `processed`; one `CiCheck` row ending `completed`, and the pull request list shows `ciStatus` going from `pending` to `success`. No second row for Actions from `check_suite` (it answers `ignored`)                                                                                        |
 | 4   | Re-run the workflow                                                                                     | the same `CiCheck` row, with `runAttempt` 2                                                                                                                                                                                                                                                                        |
 | 5   | The job with `environment: smoke` runs                                                                  | `deployment_status`: `processed`; one `Deployment` row with the latest state                                                                                                                                                                                                                                       |
 | 6   | Convert the PR to draft and back, push a commit, then merge it                                          | `draft`, `headSha` and finally `merged` follow                                                                                                                                                                                                                                                                     |
@@ -76,10 +95,11 @@ After each action, look at the App's settings, Advanced, Recent Deliveries. Ever
 Then check:
 
 - `GET /audit-logs` as an admin shows one `github.webhook_processed` row per `processed` delivery, and none for the others.
+- `GET /audit-logs` also shows `repository.connected` for each connect that changed something, and one `repository.disabled`.
 - The API's output contains no webhook secret, signature, payload, private key or token.
 
 ## 6. Clean up
 
 1. Delete the App (this also invalidates its private key), the throwaway repository and the downloaded key file.
-2. Stop the tunnel, `unset` the variables and close the shell.
+2. Stop the tunnel, `rm -f "$JAR"`, `unset` the variables and close the shell.
 3. Write the result of each numbered check in the 2b pull request. If a real payload is refused with 400, attach the field name that failed, never the payload.

@@ -90,9 +90,13 @@ It refuses an email that's already used and prints only the new user's id. It cr
 
 **Configuration.** `GITHUB_WEBHOOK_SECRET` goes to the `api` service only, never to the worker or the web app. Production refuses to start without one of at least 32 characters; generate it with `openssl rand -hex 32` and paste the same value into the App's settings. Split the shared `.env` in `deploy/docker-compose.yml` first (see `docs/follow-ups.md`), because today every service receives the whole file.
 
+`GITHUB_APP_ID`, `GITHUB_APP_SLUG` and `GITHUB_APP_PRIVATE_KEY_BASE64` also go to `api` only, and production refuses to start without all three. The private key can act on every repository the App is installed on, so the env split matters even more for it. The value is the whole downloaded key file in base64, on one line; delete the file afterwards. To replace a key: generate a second one in the App's settings, deploy it, then delete the old one there (GitHub accepts both meanwhile).
+
+**Outbound access.** Connecting a repository needs HTTPS from the `api` container to `api.github.com`, and a correct server clock: GitHub refuses the App's credentials when it is too far off (502, and `refused (401)` in the log).
+
 **First deploy (migration `github_integration`).** It only creates five new tables, so it can run while the old version serves traffic. `deploy.sh` runs the migration and restarts the API in one go, so the order is:
 
-1. Split the env files and set `GITHUB_WEBHOOK_SECRET` and **`NODE_ENV=production`** for `api`. `NODE_ENV` defaults to `development`, and nothing in `deploy/` sets it: without it the API starts even with no secret (webhooks answer 503), accepts a 16-character one, and also skips the https-origin and Redis-password checks. With it, a missing or short secret makes the new version refuse to start and the deploy fail.
+1. Split the env files and set `GITHUB_WEBHOOK_SECRET`, the three `GITHUB_APP_` variables and **`NODE_ENV=production`** for `api`. `NODE_ENV` defaults to `development`, and nothing in `deploy/` sets it: without it the API starts even with no secret (webhooks answer 503), accepts a 16-character one, and also skips the https-origin and Redis-password checks. With it, a missing or short secret makes the new version refuse to start and the deploy fail.
 2. Keep the App's webhook **inactive**, and deploy.
 3. **Re-run the app user's grants** (see "Database users"). Until then every webhook for a connected repository answers 500 ("command denied"). The generated SQL starts with `REVOKE ALL PRIVILEGES`, so run all of it as one batch at a quiet moment: requests that land between the revoke and the grants fail too.
 4. Activate the webhook.

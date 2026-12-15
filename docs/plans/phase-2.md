@@ -83,6 +83,7 @@ Ids are uuid v7 `Char(36)`, dates `DateTime(3)`, GitHub ids `BigInt`. See `schem
 2. `feat(api)`: `GITHUB_APP_ID`, `GITHUB_APP_SLUG`, `GITHUB_APP_PRIVATE_KEY_BASE64` (an RSA key of at least 2048 bits, never echoed).
 3. `feat(api)`: Octokit dependencies and `github-app.client.ts`, the only file that imports them. Fixed host `https://api.github.com`, redirects refused, 5 s per call, no retries. Jest needs a transform for these ESM-only packages.
 4. `feat(api)`: `POST /repositories` (admin). Looks the installation up by owner and name, checks suspension, events and permissions (nothing beyond BUILD_PROMPT 5.4), then reads the repository with a token for that one repository with `metadata: read`. Tokens are never stored. Not installed: 404 with the App's install link.
+   _(Built as: always 200, because connecting again also refreshes or re-enables a repository.)_
 5. `feat(api)`: `POST /repositories/:id/disable` (admin).
 6. `feat(api)`: `GET /repositories` and `GET /repositories/:id/pull-requests` with the CI status.
 7. `test(api)` and `docs`: key and token canaries.

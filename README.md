@@ -149,6 +149,23 @@ If the database is busy (a row lock held for more than 3 s, an expired transacti
 - `@SkipCsrf()` is only allowed on a handler that also carries `@UseGuards(WebhookSignatureGuard)`; a unit test fails the build otherwise.
 - Test fixtures are real GitHub payloads (`apps/api/test/fixtures/github`). To try it with a real App, see `docs/github-app-smoke-test.md`.
 
+### Connected repositories
+
+| Endpoint                              | Who                | What it does                                                                                                                                         |
+| ------------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /repositories`                  | admin              | Connects a repository: `{ owner, name }`. Calling it again refreshes a renamed or reinstalled repository and re-enables a disabled one (always 200). |
+| `POST /repositories/:id/disable`      | admin              | Stops processing its webhooks and keeps its data. Body `{}`.                                                                                         |
+| `GET /repositories`                   | any signed-in user | Oldest first. Query: `cursor`, `limit` (1 to 100, default 50), `status` (`active` or `disabled`).                                                    |
+| `GET /repositories/:id/pull-requests` | any signed-in user | Highest number first, with `ciStatus` and `fromFork`. Query: `cursor` (a pull request number), `limit`, `state` (`open`, `closed` or `merged`).      |
+
+- **Settings:** `GITHUB_APP_ID`, `GITHUB_APP_SLUG` (the name in the App's `github.com/apps/` URL) and `GITHUB_APP_PRIVATE_KEY_BASE64` (the whole downloaded key file in base64, on one line). Set all three or none. Production requires them; elsewhere connecting answers 503 without them.
+- **Not installed:** 404 with `code: "github_app_not_installed"` and an `installUrl`. GitHub gives the same answer for a repository that doesn't exist.
+- **Wrong access:** 409 that lists what to change. The installation's permissions must be exactly those in BUILD_PROMPT.md section 5.4 (`apps/api/src/github/installation-rules.ts`), no more and no fewer. A suspended installation is also 409. This is checked when connecting, not afterwards.
+- **GitHub unreachable or refusing the App's key:** 502; the log has the status, never the credentials.
+- `apps/api/src/github/github-app.client.ts` is the only file that talks to GitHub: fixed host, no redirects, 5 s per call, no retries. Tokens cover one repository and only its metadata, and are never stored.
+- **`ciStatus`** is worked out from the head commit's newest run of each workflow and app: `failure` if any failed (or was cancelled), else `pending` if any is still running, else `success`. `none` means nothing has reported.
+- Only pull requests with an event since the repository was connected show up.
+
 ### Pull requests from forks
 
 - **Never approve workflow runs on fork PRs.** A fork PR brings its own copy of the workflows, so an approved run could report any result it likes, including a fake "Fork guard" pass. To accept outside work, read it first, close the fork PR, then push the work to a branch in this repo with a new commit on top and open a PR from there. (Checks belong to a commit, so two PRs with the same commit share them.)
