@@ -27,6 +27,7 @@ interface Layer {
  */
 const EXPECTED_MIDDLEWARE = [
   "<anonymous>/3", // Nest: onRequest/onResponse hooks
+  "rawParser/3", // the GitHub webhook body only (src/github/webhook.constants.ts)
   "jsonParser/3",
   "bodyParserErrorHandler/4",
   "cookieParser/3",

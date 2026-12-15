@@ -1,13 +1,20 @@
 import { RequestMethod } from "@nestjs/common";
-import { METHOD_METADATA, PATH_METADATA, ROUTE_ARGS_METADATA } from "@nestjs/common/constants";
+import {
+  GUARDS_METADATA,
+  METHOD_METADATA,
+  PATH_METADATA,
+  ROUTE_ARGS_METADATA,
+} from "@nestjs/common/constants";
 import { RouteParamtypes } from "@nestjs/common/enums/route-paramtypes.enum";
 import { DiscoveryService, MetadataScanner, Reflector } from "@nestjs/core";
 import { ZodValidationPipe } from "../common/zod-validation.pipe";
+import { WebhookSignatureGuard } from "../github/webhook-signature.guard";
 import {
   ACCESS_RULE,
   ALLOW_PENDING_PASSWORD_CHANGE,
   type AccessRule,
   AUDITED_ACTION,
+  SKIP_CSRF,
 } from "./access.decorators";
 
 /** Everything except these can change state (including @All() and less common verbs). */
@@ -55,6 +62,12 @@ export interface RouteInfo {
   allowsPendingPasswordChange: boolean;
   /** The same marker on the controller class, which is never allowed. */
   classAllowsPendingPasswordChange: boolean;
+  /** @SkipCsrf() on the handler. */
+  skipsCsrf: boolean;
+  /** The same marker on the controller class, which is never allowed. */
+  classSkipsCsrf: boolean;
+  /** @UseGuards(WebhookSignatureGuard) on the handler itself. */
+  verifiesWebhookSignature: boolean;
   controller: object;
   /** The action named by @Audited, if any. */
   auditedAction: unknown;
@@ -83,6 +96,7 @@ export function listRoutes(
     if (!instance || !metatype) continue;
     const classRule = reflector.get<AccessRule | undefined>(ACCESS_RULE, metatype);
     const classMarker = reflector.get<boolean | undefined>(ALLOW_PENDING_PASSWORD_CHANGE, metatype);
+    const classSkipsCsrf = reflector.get<boolean | undefined>(SKIP_CSRF, metatype) === true;
     const prototype = Object.getPrototypeOf(instance) as Record<string, unknown>;
     for (const name of scanner.getAllMethodNames(prototype)) {
       const handler = prototype[name];
@@ -98,6 +112,11 @@ export function listRoutes(
         allowsPendingPasswordChange:
           reflector.get<boolean | undefined>(ALLOW_PENDING_PASSWORD_CHANGE, handler) === true,
         classAllowsPendingPasswordChange: classMarker === true,
+        skipsCsrf: reflector.get<boolean | undefined>(SKIP_CSRF, handler) === true,
+        classSkipsCsrf,
+        verifiesWebhookSignature: (
+          (Reflect.getMetadata(GUARDS_METADATA, handler) ?? []) as unknown[]
+        ).includes(WebhookSignatureGuard),
         controller: metatype,
         auditedAction: reflector.get<unknown>(AUDITED_ACTION, handler),
         handlerName: name,
@@ -118,6 +137,8 @@ export function listRoutes(
  * - @AllowPendingPasswordChange() on a controller class, or on a route that isn't plain
  *   @Authenticated() (the guard only consults it for handlers, and a @Public() or @Roles()
  *   route has no business opting in)
+ * - @SkipCsrf() on a controller class, or on a handler that doesn't itself verify a webhook
+ *   signature (@UseGuards(WebhookSignatureGuard)): nothing else may opt out of the CSRF check
  */
 export function findRouteRuleViolations(
   discovery: DiscoveryService,
@@ -138,6 +159,12 @@ export function findRouteRuleViolations(
     }
     for (const problem of unvalidatedInputs(info.controller, info.handlerName)) {
       violations.push(`${route}: ${problem}`);
+    }
+    if (info.classSkipsCsrf) {
+      violations.push(`${route}: @SkipCsrf() at class level`);
+    }
+    if (info.skipsCsrf && !info.verifiesWebhookSignature) {
+      violations.push(`${route}: @SkipCsrf() without WebhookSignatureGuard on the handler`);
     }
     if (info.classAllowsPendingPasswordChange) {
       violations.push(`${route}: @AllowPendingPasswordChange() at class level`);

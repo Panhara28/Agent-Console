@@ -1,16 +1,18 @@
-import { All, Body, Controller, Get, Module, Param, Post, Query } from "@nestjs/common";
+import { All, Body, Controller, Get, Module, Param, Post, Query, UseGuards } from "@nestjs/common";
 import { z } from "zod";
 import { ZodValidationPipe } from "../common/zod-validation.pipe";
 import { DiscoveryModule, DiscoveryService, MetadataScanner, Reflector } from "@nestjs/core";
 import { Test } from "@nestjs/testing";
 import { AppModule } from "../app.module";
 import { loadEnv } from "../config/env";
+import { WebhookSignatureGuard } from "../github/webhook-signature.guard";
 import {
   AllowPendingPasswordChange,
   Audited,
   Authenticated,
   Public,
   Roles,
+  SkipCsrf,
 } from "./access.decorators";
 import { findRouteRuleViolations, listRoutes } from "./route-rules";
 
@@ -54,6 +56,88 @@ describe("route access conventions", () => {
       .map((r) => r.route)
       .sort();
     expect(allowed).toEqual(["AuthController.changePassword", "AuthController.me"]);
+  });
+
+  it("pins the routes that skip the CSRF check", async () => {
+    // Adding to this list is a security decision: review it, don't just update the test.
+    const skipping = (await routesFor()).filter((r) => r.skipsCsrf || r.classSkipsCsrf);
+    expect(skipping.map((r) => [r.route, r.path, r.verifiesWebhookSignature])).toEqual([
+      ["WebhookController.receive", "/webhooks/github", true],
+    ]);
+  });
+
+  it("allows @SkipCsrf() only on a handler that verifies a webhook signature", async () => {
+    class OtherGuard {
+      canActivate(): boolean {
+        return true;
+      }
+    }
+    @Controller("skips")
+    class SkipsController {
+      @Public()
+      @SkipCsrf()
+      @Audited("auth.logout")
+      @Post("bare")
+      bare(): string {
+        return "x";
+      }
+      @Public()
+      @SkipCsrf()
+      @UseGuards(OtherGuard)
+      @Audited("auth.logout")
+      @Post("other-guard")
+      otherGuard(): string {
+        return "x";
+      }
+      @Public()
+      @SkipCsrf()
+      @UseGuards(WebhookSignatureGuard)
+      @Audited("auth.logout")
+      @Post("signed")
+      signed(): string {
+        return "x";
+      }
+      @Roles("admin")
+      @SkipCsrf()
+      @Get("read")
+      read(): string {
+        return "x";
+      }
+    }
+    // The guard on the class doesn't count: it must be visible on the handler that opts out.
+    @UseGuards(WebhookSignatureGuard)
+    @Controller("class-guard")
+    class ClassGuardController {
+      @Public()
+      @SkipCsrf()
+      @Audited("auth.logout")
+      @Post()
+      receive(): string {
+        return "x";
+      }
+    }
+    @SkipCsrf()
+    @Controller("class-skip")
+    class ClassSkipController {
+      @Public()
+      @UseGuards(WebhookSignatureGuard)
+      @Audited("auth.logout")
+      @Post()
+      receive(): string {
+        return "x";
+      }
+    }
+    @Module({ controllers: [SkipsController, ClassGuardController, ClassSkipController] })
+    class SkipsModule {}
+    expect((await violationsFor([SkipsModule])).sort()).toEqual(
+      [
+        "SkipsController.bare: @SkipCsrf() without WebhookSignatureGuard on the handler",
+        "SkipsController.otherGuard: @SkipCsrf() without WebhookSignatureGuard on the handler",
+        "SkipsController.read: @SkipCsrf() without WebhookSignatureGuard on the handler",
+        "ClassGuardController.receive: @SkipCsrf() without WebhookSignatureGuard on the handler",
+        "ClassSkipController.receive: @SkipCsrf() at class level",
+      ].sort(),
+    );
   });
 
   it("lists routes with their full paths and rules", async () => {
