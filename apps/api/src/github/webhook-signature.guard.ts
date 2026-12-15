@@ -46,7 +46,8 @@ export class WebhookSignatureGuard implements CanActivate {
 
   canActivate(context: ExecutionContext): boolean {
     const secret = this.config.GITHUB_WEBHOOK_SECRET;
-    if (secret === undefined) {
+    // Empty counts as missing: anyone can sign with an empty key. (loadEnv already drops "".)
+    if (!secret) {
       throw new ServiceUnavailableException("GitHub webhooks are not configured");
     }
     const request = context.switchToHttp().getRequest<HttpRequest & { body?: unknown }>();

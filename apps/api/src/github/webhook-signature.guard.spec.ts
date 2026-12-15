@@ -33,6 +33,8 @@ describe("isValidSignature", () => {
     ["not hex", `sha256=${"z".repeat(64)}`],
     ["sent twice", `${SIGNATURE}, ${SIGNATURE}`],
     ["wrong", `sha256=${"0".repeat(64)}`],
+    ["wrong only in the first character", SIGNATURE.replace("sha256=7", "sha256=8")],
+    ["wrong only in the last character", `${SIGNATURE.slice(0, -1)}8`],
   ])("refuses a signature that is %s", (_name, signature) => {
     expect(isValidSignature(SECRET, BODY, signature)).toBe(false);
   });
@@ -76,11 +78,14 @@ describe("WebhookSignatureGuard", () => {
     );
   });
 
-  it("answers 503 when no secret is configured, even for a signature made with an empty one", () => {
-    expect(() => guardWith(undefined).canActivate(context(BODY, EMPTY_KEY_SIGNATURE))).toThrow(
-      ServiceUnavailableException,
-    );
-  });
+  it.each([undefined, ""])(
+    "answers 503 when the secret is %p, even for a body signed with an empty key",
+    (secret) => {
+      expect(() => guardWith(secret).canActivate(context(BODY, EMPTY_KEY_SIGNATURE))).toThrow(
+        ServiceUnavailableException,
+      );
+    },
+  );
 
   it("logs a flood of failures at most once a minute, with the count and nothing else", () => {
     const now = jest.spyOn(Date, "now").mockReturnValue(1_000_000);
