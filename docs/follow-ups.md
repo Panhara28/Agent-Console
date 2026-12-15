@@ -46,6 +46,7 @@ Infrastructure:
 - [ ] Create the `migrator` and `app` database users and apply the grants (`docs/deploy-notes.md`). Re-run the app grants after every migration that adds a table.
 - [ ] `deploy/docker-compose.yml`: pass `MIGRATE_DATABASE_URL` to the `migrate` service only, and the app user's `DATABASE_URL` to `api`.
 - [ ] Set `TRUST_PROXY` and `WEB_ORIGIN` (https, `console.` domain) on the VPS.
+- [ ] **Set `NODE_ENV: production` for `api` (and `worker`) before the first deploy**, in `deploy/docker-compose.yml` or the future Dockerfiles. Nothing sets it today and it defaults to `development`, which turns off every production-only check at startup: https origins, the Redis password and the webhook secret (2a security review, second pass).
 
 ## Phase 1b requirements (from the 1a security review)
 
