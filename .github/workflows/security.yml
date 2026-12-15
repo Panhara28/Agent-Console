@@ -80,11 +80,6 @@ jobs:
         run: git remote set-head origin "$BASE_REF"
       - id: claude
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
-        env:
-          # Keeps CLAUDE_CODE_OAUTH_TOKEN out of the commands Claude runs. It also replaces dontAsk
-          # with the default permission mode, which still denies what isn't allowed: nobody is
-          # there to ask.
-          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
         with:
           # Claude subscription auth (token from `claude setup-token`), not an API key.
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -95,8 +90,8 @@ jobs:
           # The action exports its token to Claude's process; blank it for the session.
           settings: '{"env":{"GH_TOKEN":"","GITHUB_TOKEN":""}}'
           prompt: "/security-review"
-          # Tool calls that --allowedTools doesn't cover are denied, also in the default mode that
-          # the env scrub above switches to. dontAsk replaces the action's own default, auto.
+          # dontAsk denies every tool call that --allowedTools doesn't cover (the action's
+          # default is auto).
           # "user" leaves out the repo's settings, which allow pnpm and git add.
           # Read, Grep and Glob need no entry: they work inside the checkout and are denied outside it.
           claude_args: |

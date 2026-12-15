@@ -95,6 +95,7 @@ Between 2a and 2b, on its own `chore/` branch:
 - [ ] **Review depth** (next PR, before 2b). The security review must read every changed file under `apps/*/src`, `packages/*/src` and `.github/workflows`: fail if any is unread, and warn for the rest. Today an incomplete review is only a warning, and on PR #9's diff it read 8 to 16 of 50 files.
 - [x] **Ways around the required "Claude security review" check.** It now runs on fork PRs and fails with "external PR: needs manual review" instead of being skipped (GitHub counts a skipped check as passed), and the Security workflow can't be started by hand.
 - [ ] **Real owners in `.github/CODEOWNERS`**, plus "Require review from Code Owners" on `main`. The owners are placeholders, so nobody has to approve a PR that changes the review gate itself, including a fork PR: `pull_request` runs the PR's own copy of the workflow.
+- [ ] **Keep Claude's own token out of the commands it runs in the review jobs.** `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` does this, but on Linux it also needs a sandbox: without `bubblewrap` and `socat` every Bash call fails (tried on PR #11). Installing them takes `sudo apt-get` and a relaxed AppArmor setting on each run. Until then the tool rules are the only barrier; the known ways to print the token were denied when probed.
 
 Before the webhook goes live:
 
