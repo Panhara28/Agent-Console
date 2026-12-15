@@ -11,6 +11,7 @@ const operator: RequestAuth = {
   email: "o@example.test",
   role: "operator",
   sessionId: "s1",
+  mustChangePassword: false,
 };
 
 function run(

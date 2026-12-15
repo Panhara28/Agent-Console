@@ -6,6 +6,8 @@ import {
   LoginRequestSchema,
   MeResponseSchema,
   NewPasswordSchema,
+  PASSWORD_CHANGE_REQUIRED,
+  PasswordChangeRequiredErrorSchema,
   normalizeEmail,
   RoleSchema,
 } from "./auth";
@@ -54,9 +56,44 @@ describe("RoleSchema and MeResponseSchema", () => {
 
   it("rejects unknown keys in the me response", () => {
     expect(
-      MeResponseSchema.safeParse({ id: "1", email: "a@b.c", role: "viewer", passwordHash: "x" })
-        .success,
+      MeResponseSchema.safeParse({
+        id: "1",
+        email: "a@b.c",
+        role: "viewer",
+        mustChangePassword: false,
+        passwordHash: "x",
+      }).success,
     ).toBe(false);
+  });
+
+  it("requires a boolean mustChangePassword in the me response", () => {
+    const base = { id: "1", email: "a@b.c", role: "viewer" };
+    expect(MeResponseSchema.safeParse(base).success).toBe(false);
+    expect(MeResponseSchema.safeParse({ ...base, mustChangePassword: "yes" }).success).toBe(false);
+    expect(MeResponseSchema.safeParse({ ...base, mustChangePassword: true }).success).toBe(true);
+  });
+});
+
+describe("PasswordChangeRequiredErrorSchema", () => {
+  const body = {
+    statusCode: 403,
+    error: "Forbidden",
+    message: "Password change required",
+    code: PASSWORD_CHANGE_REQUIRED,
+  };
+
+  it("accepts exactly the 403 body", () => {
+    expect(PasswordChangeRequiredErrorSchema.safeParse(body).success).toBe(true);
+  });
+
+  it.each([
+    { ...body, statusCode: 401 },
+    { ...body, error: "Unauthorized" },
+    { ...body, code: "other" },
+    { ...body, extra: 1 },
+    { statusCode: 403, error: "Forbidden", message: "x" },
+  ])("rejects %p", (bad) => {
+    expect(PasswordChangeRequiredErrorSchema.safeParse(bad).success).toBe(false);
   });
 });
 

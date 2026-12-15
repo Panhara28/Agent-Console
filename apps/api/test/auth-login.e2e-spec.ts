@@ -47,6 +47,7 @@ describe("POST /auth/login and GET /auth/me (e2e)", () => {
       id: user.id,
       email: user.email,
       role: "operator",
+      mustChangePassword: false,
     });
 
     const cookies = parseSetCookies(res);
@@ -71,6 +72,24 @@ describe("POST /auth/login and GET /auth/me (e2e)", () => {
       .set("Cookie", sessionCookieHeader(res))
       .expect(200);
     expect(me.body).toEqual(res.body);
+  });
+
+  it("returns mustChangePassword: true from login and /auth/me for a flagged user", async () => {
+    const user = await userWithPassword(prisma, { mustChangePassword: true });
+    const res = await login(user.email, user.password).expect(200);
+    expect(MeResponseSchema.parse(res.body).mustChangePassword).toBe(true);
+    expect(parseSetCookies(res).get("__Host-ac_at")?.value).toBeDefined();
+
+    const me = await request(app.getHttpServer())
+      .get("/auth/me")
+      .set("Cookie", sessionCookieHeader(res))
+      .expect(200);
+    expect(MeResponseSchema.parse(me.body)).toEqual({
+      id: user.id,
+      email: user.email,
+      role: "viewer",
+      mustChangePassword: true,
+    });
   });
 
   it("stores only token hashes and writes an auth.login audit row with the session", async () => {

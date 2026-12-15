@@ -152,6 +152,11 @@ export class AuthController {
     // AccessGuard has set req.auth for every @Authenticated route.
     const auth = req.auth;
     if (!auth) throw new UnauthorizedException();
-    return { id: auth.userId, email: auth.email, role: auth.role };
+    return {
+      id: auth.userId,
+      email: auth.email,
+      role: auth.role,
+      mustChangePassword: auth.mustChangePassword,
+    };
   }
 }

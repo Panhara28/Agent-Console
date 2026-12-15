@@ -87,8 +87,10 @@ export class AuthService {
       // it creates. Without this, the new session would survive the disable (and come back on
       // re-enable) or the password change. FOR UPDATE rather than FOR SHARE: the rehash below
       // writes this row, and upgrading a shared lock while another writer waits would deadlock.
-      const current = await tx.$queryRaw<{ disabledAt: Date | null; passwordHash: string }[]>`
-        SELECT disabledAt, passwordHash FROM \`User\` WHERE id = ${user.id} FOR UPDATE`;
+      const current = await tx.$queryRaw<
+        { disabledAt: Date | null; passwordHash: string; mustChangePassword: number | boolean }[]
+      >`
+        SELECT disabledAt, passwordHash, mustChangePassword FROM \`User\` WHERE id = ${user.id} FOR UPDATE`;
       const row = current[0];
       if (!row || row.disabledAt !== null) return "disabled" as const;
       // The hash changed after it was verified: a password change, or another login of the same
@@ -113,14 +115,23 @@ export class AuthService {
         },
         tx,
       );
-      return issued.tokens;
+      return { tokens: issued.tokens, mustChangePassword: Boolean(row.mustChangePassword) };
     });
     if (tokens === "disabled" || tokens === "bad_password") {
       return this.loginFailed(tokens, client, user.id);
     }
 
     await this.limiter.resetEmail(user.email);
-    return { kind: "ok", user: { id: user.id, email: user.email, role: user.role }, tokens };
+    return {
+      kind: "ok",
+      user: {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+        mustChangePassword: tokens.mustChangePassword,
+      },
+      tokens: tokens.tokens,
+    };
   }
 
   /**

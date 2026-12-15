@@ -76,7 +76,12 @@ describe("POST /users (e2e)", () => {
     ]);
 
     const login = await postJson(app, "/auth/login", { email, password }).expect(200);
-    expect(login.body).toEqual({ id: summary.id, email: email.toLowerCase(), role: "operator" });
+    expect(login.body).toEqual({
+      id: summary.id,
+      email: email.toLowerCase(),
+      role: "operator",
+      mustChangePassword: false,
+    });
   });
 
   it("refuses a duplicate in any spelling with 409 and writes nothing", async () => {

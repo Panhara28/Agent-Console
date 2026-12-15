@@ -16,7 +16,9 @@ export class SessionResolver {
         revokedAt: true,
         accessExpiresAt: true,
         expiresAt: true,
-        user: { select: { id: true, email: true, role: true, disabledAt: true } },
+        user: {
+          select: { id: true, email: true, role: true, disabledAt: true, mustChangePassword: true },
+        },
       },
     });
     if (
@@ -33,6 +35,7 @@ export class SessionResolver {
       email: session.user.email,
       role: session.user.role,
       sessionId: session.id,
+      mustChangePassword: session.user.mustChangePassword,
     };
   }
 }
