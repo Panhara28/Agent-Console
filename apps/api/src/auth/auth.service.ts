@@ -342,7 +342,7 @@ export class AuthService {
 
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, passwordHash: true, disabledAt: true },
+      select: { id: true, passwordHash: true, disabledAt: true, mustChangePassword: true },
     });
     if (!user || user.disabledAt !== null) return { kind: "invalid" };
 
@@ -365,7 +365,9 @@ export class AuthService {
       // without this, the new session would come back to life on re-enable).
       const changed = await tx.user.updateMany({
         where: { id: userId, passwordHash: user.passwordHash, disabledAt: null },
-        data: { passwordHash: newHash },
+        // The flag is cleared by the same update that replaces the hash, so there is no moment
+        // where the new password is set but the account is still restricted (or the reverse).
+        data: { passwordHash: newHash, mustChangePassword: false },
       });
       if (changed.count === 0) {
         const current = await tx.user.findUnique({
@@ -381,7 +383,7 @@ export class AuthService {
           actor,
           action: "user.password_changed",
           target,
-          metadata: { sessionsRevoked },
+          metadata: { sessionsRevoked, changeRequired: user.mustChangePassword },
           ...client,
         },
         tx,
