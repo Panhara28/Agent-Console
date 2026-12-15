@@ -111,6 +111,9 @@ check "required file unread: lists it" has '- `apps/api/src/a.ts`' posted
 check "required file unread: odd name can't leave its code span" has '- `deploy/x? @someone?# b`' posted
 REQUIRED_READ='' REQUIRED_TOTAL='' UNREAD_REQUIRED='' run_post "$good" 3 3
 check "required counts missing: fails" [ "$code" -ne 0 ]
+REQUIRED_READ=$'1\n::error::fake' REQUIRED_TOTAL=2 run_post "$good" 3 3
+check "required counts malformed: fails" [ "$code" -ne 0 ]
+check "required counts malformed: not printed" lacks "fake" log
 
 # The read check, against a small repo.
 repo="$tmp/repo"
@@ -122,7 +125,7 @@ cd "$repo" || exit 1
 mkdir -p apps/api/src && touch apps/api/src/gone.ts && git add . && git commit -qm base
 git update-ref refs/remotes/origin/main HEAD
 git rm -q apps/api/src/gone.ts
-for file in apps/api/src/a.ts "apps/api/src/b é.ts" apps/api/prisma/m.sql packages/shared/src/c.ts .github/workflows/w.yml \
+for file in apps/api/src/a.ts "apps/api/src/[b] c.ts" apps/api/prisma/m.sql packages/shared/src/c.ts .github/workflows/w.yml \
   .github/scripts/s.sh .claude/settings.json deploy/d.yml apps/web/src/i.png apps/web/src/f.woff2 \
   README.md apps/api/test/t.ts src/x.ts docs/apps/api/src/y.ts CLAUDE.md; do
   mkdir -p "$(dirname "$file")" && echo 1 > "$file"
@@ -130,12 +133,20 @@ done
 git add . && git commit -qm head
 HEAD_SHA="$(git rev-parse HEAD)"
 export HEAD_SHA BASE_REF=main GITHUB_WORKSPACE="$repo" RUNNER_TEMP="$tmp/runner" EXECUTION_FILE="$tmp/execution.json"
-mkdir "$RUNNER_TEMP"
-bash -e "$tmp/prepare.sh"
+prepare() { # runs the prepare step afresh for HEAD; sets $code
+  HEAD_SHA="$(git rev-parse HEAD)"
+  rm -rf "$RUNNER_TEMP" && mkdir "$RUNNER_TEMP"
+  GITHUB_OUTPUT="$tmp/prepared" bash -e "$tmp/prepare.sh" > "$tmp/log" 2>&1
+  code=$?
+  CHECKSUM="$(sed -n 's/^checksum=//p' "$tmp/prepared" | tail -1)"
+  export CHECKSUM
+}
+prepare
+check "prepare: passes" [ "$code" -eq 0 ]
 files="$RUNNER_TEMP/read-check/files.json"
 jq -r '.[] | select(.required) | .path' "$files" | LC_ALL=C sort > "$tmp/required"
 check "required: exactly the files under the required paths" cmp -s "$tmp/required" <(printf '%s\n' .claude/settings.json \
-  .github/scripts/s.sh .github/workflows/w.yml apps/api/prisma/m.sql apps/api/src/a.ts "apps/api/src/b é.ts" \
+  .github/scripts/s.sh .github/workflows/w.yml apps/api/prisma/m.sql "apps/api/src/[b] c.ts" apps/api/src/a.ts \
   apps/web/src/i.png deploy/d.yml packages/shared/src/c.ts)
 check "changed files: fonts and other paths are counted, deleted files aren't" [ "$(jq length "$files")" -eq 15 ]
 
@@ -158,7 +169,7 @@ read_other() { # read_other <path> <is_error> <tool_use_result as JSON>
 count() { # count < log lines; fills $tmp/output
   jq -s . > "$EXECUTION_FILE"
   : > "$tmp/output"
-  GITHUB_OUTPUT="$tmp/output" bash -e "$tmp/coverage.sh"
+  GITHUB_OUTPUT="$tmp/output" bash -e "$tmp/coverage.sh" > "$tmp/log" 2>&1
 }
 unread() { grep '^unread_required=' "$tmp/output" | cut -d= -f2- | jq -e --arg path "$1" 'index([$path]) != null' > /dev/null; }
 was_read() { ! unread "$1"; }
@@ -168,7 +179,7 @@ was_read() { ! unread "$1"; }
   read_text apps/api/src/a.ts 1 10 30
   read_text apps/api/src/a.ts 21 10 30
   read_text apps/api/src/a.ts 11 10 30
-  read_text "apps/api/src/b é.ts" 1 1 1
+  read_text "apps/api/src/[b] c.ts" 1 1 1
   read_text apps/api/prisma/m.sql 1 10 30
   read_text apps/api/prisma/m.sql 12 19 30
   read_text packages/shared/src/c.ts 1 1 1 parent-task
@@ -181,7 +192,7 @@ was_read() { ! unread "$1"; }
 } > "$tmp/lines"
 count < "$tmp/lines"
 check "read in parts that cover the file: read" was_read apps/api/src/a.ts
-check "name with a space and an accent: read" was_read "apps/api/src/b é.ts"
+check "name with a space and brackets: read" was_read "apps/api/src/[b] c.ts"
 check "image: read" was_read apps/web/src/i.png
 check "read with a gap: unread" unread apps/api/prisma/m.sql
 check "read by a subagent: unread" unread packages/shared/src/c.ts
@@ -212,6 +223,38 @@ count < "$tmp/lines"
 check "all required files read: none unread" grep -qx 'unread_required=\[\]' "$tmp/output"
 gate < "$tmp/lines"
 check "all required files read: the hook accepts the report" [ ! -s "$tmp/decision" ]
+
+echo "[]" > "$files"
+count < "$tmp/lines"
+check "read check changed while Claude ran: fails" [ $? -ne 0 ]
+
+# Ways to hide a file from the read check.
+required() { jq -e --arg path "$1" 'any(.[]; .path == $path and .required)' "$files" > /dev/null; }
+attempt() { # attempt: commits the working tree, runs prepare, and goes back
+  git add -A && git commit -qm attempt && prepare
+  git reset -q --hard HEAD~1
+}
+mkdir lib && git mv apps/api/src lib/api && ln -s ../../lib/api apps/api/src && git mv deploy lib/deploy && ln -s lib/deploy deploy
+attempt
+check "a source directory turned into a link: required" required apps/api/src
+check "deploy turned into a link: required" required deploy
+mkdir -p lib && git mv apps/api lib/app && ln -s ../lib/app apps/api
+attempt
+check "a link above a required path: required" required apps/api
+printf '[submodule "x"]\n\tpath = packages/shared/src/x\n\turl = https://example.invalid/x\n\tignore = all\n' > .gitmodules
+git update-index --add --cacheinfo "160000,$(git rev-parse HEAD),packages/shared/src/x" && mkdir -p packages/shared/src/x
+git add .gitmodules && git commit -qm attempt && prepare && git reset -q --hard HEAD~1
+check "a submodule that .gitmodules hides: required" required packages/shared/src/x
+echo 1 > .github/scripts/run.pdf && echo 1 > deploy/run.ICO
+attempt
+check "a script with a document's extension: required" required .github/scripts/run.pdf
+check "a deploy file with an icon's extension: required" required deploy/run.ICO
+for name in "s.sh " $'s\t.sh' "s é.sh" $'s\n::error::x' 's`.sh'; do
+  echo 1 > "deploy/$name"
+  attempt
+  check "odd name $(printf %q "$name"): fails" [ "$code" -ne 0 ]
+  check "odd name $(printf %q "$name"): one log line" [ "$(grep -c . "$tmp/log")" -eq 1 ]
+done
 
 # Credentials check, in the same repo. Global and system config are left out.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
