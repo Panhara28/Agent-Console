@@ -4,6 +4,7 @@ const valid = {
   DATABASE_URL: "mysql://app:s3cret-value@127.0.0.1:3306/agent_console",
   WEB_ORIGIN: "http://localhost:3000",
   REDIS_URL: "redis://127.0.0.1:6379",
+  GITHUB_WEBHOOK_SECRET: "unit-test-webhook-secret-0123456789",
 };
 
 function issuesOf(env: NodeJS.ProcessEnv): readonly string[] {
@@ -95,6 +96,46 @@ describe("loadEnv", () => {
       });
       expect(issues).toEqual(["REDIS_URL: must include a password in production"]);
       expect(issues.join()).not.toContain("canary");
+    });
+  });
+
+  describe("GITHUB_WEBHOOK_SECRET", () => {
+    const production = {
+      ...valid,
+      NODE_ENV: "production",
+      WEB_ORIGIN: "https://console.example.com",
+      REDIS_URL: "redis://:pw@redis:6379",
+    };
+
+    it.each([undefined, ""])("is optional outside production (%p)", (value) => {
+      const config = loadEnv({ ...valid, GITHUB_WEBHOOK_SECRET: value });
+      expect(config.GITHUB_WEBHOOK_SECRET).toBeUndefined();
+    });
+
+    it.each(["short-canary", " leading-canary-0123456789", "trailing-canary-0123456789\n"])(
+      "rejects %j without echoing it",
+      (value) => {
+        const issues = issuesOf({ ...valid, GITHUB_WEBHOOK_SECRET: value });
+        expect(issues.join()).toContain("GITHUB_WEBHOOK_SECRET");
+        expect(issues.join()).not.toContain("canary");
+      },
+    );
+
+    it.each([undefined, "", "canary-of-only-31-characters-xx"])(
+      "production refuses to start with %j",
+      (value) => {
+        const issues = issuesOf({ ...production, GITHUB_WEBHOOK_SECRET: value });
+        expect(issues).toEqual([
+          "GITHUB_WEBHOOK_SECRET: is required in production, with at least 32 characters",
+        ]);
+      },
+    );
+
+    it("production accepts 32 characters", () => {
+      const secret = "x".repeat(32);
+      expect(loadEnv({ ...production, GITHUB_WEBHOOK_SECRET: secret }).GITHUB_WEBHOOK_SECRET).toBe(
+        secret,
+      );
     });
   });
 
