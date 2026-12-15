@@ -1,4 +1,3 @@
-import { createHmac } from "node:crypto";
 import {
   type ExecutionContext,
   Logger,
@@ -12,18 +11,22 @@ import { isValidSignature, WebhookSignatureGuard } from "./webhook-signature.gua
 const SECRET = "It's a Secret to Everybody";
 const BODY = Buffer.from("Hello, World!");
 const SIGNATURE = "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17";
+/** BODY signed with SECRET, as the legacy X-Hub-Signature header has it. */
+const SHA1_SIGNATURE = "sha1=01dc10d0c83e72ed246219cdd91669667fe2ca59";
+/** BODY signed with an empty key: what a missing secret would accept if it were treated as "". */
+const EMPTY_KEY_SIGNATURE =
+  "sha256=2bbcfa9524f3218c7a34b30e6936f8b1a4516cb097f1a85a1c7d98b5977ec769";
 
 describe("isValidSignature", () => {
   it("accepts GitHub's documented example", () => {
     expect(isValidSignature(SECRET, BODY, SIGNATURE)).toBe(true);
   });
 
-  const sha1 = `sha1=${createHmac("sha1", SECRET).update(BODY).digest("hex")}`;
   it.each([
     ["missing", undefined],
     ["empty", ""],
     ["without a prefix", SIGNATURE.slice("sha256=".length)],
-    ["SHA-1", sha1],
+    ["a correct SHA-1 one", SHA1_SIGNATURE],
     ["too short", SIGNATURE.slice(0, -1)],
     ["too long", `${SIGNATURE}0`],
     ["with a trailing newline", `${SIGNATURE}\n`],
@@ -74,8 +77,7 @@ describe("WebhookSignatureGuard", () => {
   });
 
   it("answers 503 when no secret is configured, even for a signature made with an empty one", () => {
-    const signature = `sha256=${createHmac("sha256", "").update(BODY).digest("hex")}`;
-    expect(() => guardWith(undefined).canActivate(context(BODY, signature))).toThrow(
+    expect(() => guardWith(undefined).canActivate(context(BODY, EMPTY_KEY_SIGNATURE))).toThrow(
       ServiceUnavailableException,
     );
   });
