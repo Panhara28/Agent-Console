@@ -81,6 +81,29 @@ Done in Phase 1b (see `docs/plans/phase-1b.md`):
   - Password change's compare-and-swap is on hash equality, so a login that upgrades argon2 parameters at the same moment makes the change return 409 (the owner retries). Could compare by "current hash verifies" instead.
   - Login race tests cover only "the change commits first"; add the other order (login holds the row lock, a disable or password change waits, then revokes the new session).
 
+## Phase 2 (GitHub App)
+
+A human adds these to the env example file (the agent can't edit it):
+
+- [ ] `GITHUB_WEBHOOK_SECRET=` with a comment: api only; at least 32 characters in production (`openssl rand -hex 32`); empty turns webhooks off outside production.
+- [ ] For 2b: `GITHUB_APP_ID=`, `GITHUB_APP_SLUG=` and `GITHUB_APP_PRIVATE_KEY_BASE64=` (api only; base64 of the whole PEM file on one line).
+
+Before the webhook goes live:
+
+- [ ] Rate and body-size limits for `/webhooks/github` at the reverse proxy (`docs/deploy-notes.md`).
+- [ ] The separate-env-files item under "DevOps" above now also protects the webhook secret, and from 2b the App's private key: do it before either reaches the server.
+
+Later:
+
+- [ ] **Webhook secret rotation without downtime:** accept the current and the previous secret (for example `GITHUB_WEBHOOK_SECRET_PREVIOUS`), compare against both in constant time, and log which one matched so the old one can be removed.
+- [ ] **Optional GitHub IP allowlist at the proxy** for `/webhooks/github`, from the `hooks` ranges in `https://api.github.com/meta`. The ranges change, so refresh them automatically. Defence in depth only: the signature stays the real check.
+- [ ] **Link pull requests to runs (Phase 3):** nullable `PullRequest.runId` with the `Run` model. Link only when `headRepoGithubId` is the connected repository (a fork can use any branch name), and compare `headRef` exactly in code, because the database collation ignores case.
+- [ ] Import the open pull requests when a repository is connected; until then only PRs with a new event show up.
+- [ ] Handle `installation` (deleted, suspended) and `repository` (renamed, transferred) events. Today a removed installation simply goes quiet.
+- [ ] Prune old `WebhookDelivery` rows (`receivedAt` is indexed). Keep them well past GitHub's redelivery window; after pruning, the ordering rules still stop an old event from changing newer state.
+- [ ] Two `pull_request` events from the same second that arrive out of order can leave the older state until the next event (GitHub's timestamps have one-second precision).
+- [ ] Per-repository visibility: every signed-in user will see every connected repository.
+
 ## Phase 3/4 (jobs and clients)
 
 - [ ] **`Idempotency-Key` for state-changing endpoints that start jobs or create resources.** After a timeout, a proxy 504 or a dropped connection, a client can't tell whether its request was applied (see "Proxy read timeout" in `docs/deploy-notes.md`), and retrying a job start could run the agent twice (double cost, a duplicate PR). Today a retried `POST /users` answers 409 "email taken" for a user that was in fact created. Design to agree in the Phase 3 plan (needs a new table, so a schema change for approval):
