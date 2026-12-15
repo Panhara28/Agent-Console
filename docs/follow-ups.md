@@ -80,6 +80,15 @@ Done in Phase 1b (see `docs/plans/phase-1b.md`):
   - Password change's compare-and-swap is on hash equality, so a login that upgrades argon2 parameters at the same moment makes the change return 409 (the owner retries). Could compare by "current hash verifies" instead.
   - Login race tests cover only "the change commits first"; add the other order (login holds the row lock, a disable or password change waits, then revokes the new session).
 
+## Phase 3/4 (jobs and clients)
+
+- [ ] **`Idempotency-Key` for state-changing endpoints that start jobs or create resources.** After a timeout, a proxy 504 or a dropped connection, a client can't tell whether its request was applied (see "Proxy read timeout" in `docs/deploy-notes.md`), and retrying a job start could run the agent twice (double cost, a duplicate PR). Today a retried `POST /users` answers 409 "email taken" for a user that was in fact created. Design to agree in the Phase 3 plan (needs a new table, so a schema change for approval):
+  - The client sends `Idempotency-Key: <uuid>`, one key per user action, reused on every retry of that action. Required on job-start endpoints; optional on `POST /users` and other creates.
+  - Scope keys per user, method and route template. Store the key, a hash of the validated body, the response status and body, and an expiry (e.g. 24 h). Never store cookies or tokens; login, refresh and logout are out of scope.
+  - Same key and same body: replay the stored response without running the handler again or writing another audit row. Same key with a different body: 422. Same key still in flight: 409 with `Retry-After`.
+  - Write the key row in the same transaction as the change, so a rolled-back request (503, 500) leaves no key behind and a retry runs it again. Enforce uniqueness with a unique index, not a read-then-insert.
+  - Phase 4 web: generate the key when the user submits, and reuse it when retrying after a 503 (honouring `Retry-After`), a 504 or a network error.
+
 ## Phase 4 (web)
 
 - [ ] **Single-flight refresh across tabs with the Web Locks API.** Refresh-token reuse detection revokes the whole session, so two tabs refreshing with the same token at once would log the user out. Wrap the refresh call in `navigator.locks.request("ac-refresh", …)`; inside the lock, first retry the original request (another tab may already have refreshed, and the new cookies are shared), and only call `POST /auth/refresh` if it still gets 401. Within one tab, share a single in-flight refresh promise.
