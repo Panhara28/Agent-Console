@@ -68,7 +68,7 @@ Ids are uuid v7 `Char(36)`, dates `DateTime(3)`, GitHub ids `BigInt`. See `schem
 ### PR 2a
 
 1. `docs`: this plan and the BUILD_PROMPT 5.4 change.
-2. `feat(shared)`: audit actions and the webhook reply contract.
+2. `feat(shared)`: the `github.webhook_processed` audit action.
 3. `feat(api)`: five tables and the migration; grants and privilege tests.
 4. `feat(api)`: `GITHUB_WEBHOOK_SECRET` in the environment config.
 5. `feat(api)`: raw parser, signature guard, controller, route-scan rule for `@SkipCsrf()`.
