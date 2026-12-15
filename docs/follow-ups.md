@@ -93,7 +93,8 @@ Between 2a and 2b, on its own `chore/` branch:
 
 - [x] **The Claude review jobs passed without posting a review.** The security review ended with its report as the final message and never ran `gh pr comment`; the code review plugin stops on draft and merged PRs, and almost every PR was marked ready only seconds before its merge. Now Claude runs in a read-only job and returns the report as structured output, and a second job posts it and fails if there is none.
 - [ ] **Review depth** (next PR, before 2b). The security review must read every changed file under `apps/*/src`, `packages/*/src` and `.github/workflows`: fail if any is unread, and warn for the rest. Today an incomplete review is only a warning, and on PR #9's diff it read 8 to 16 of 50 files.
-- [ ] **Ways around the required "Claude security review" check** (security review of `chore/claude-review-jobs`, all older than that branch). GitHub counts a skipped required check as passed, and this one is skipped on fork PRs, and possibly when Security is started by hand on a PR branch (not verified). `.github/CODEOWNERS` still has placeholder owners, so nobody has to approve a change to the gate itself.
+- [x] **Ways around the required "Claude security review" check.** It now runs on fork PRs and fails with "external PR: needs manual review" instead of being skipped (GitHub counts a skipped check as passed), and the Security workflow can't be started by hand.
+- [ ] **Real owners in `.github/CODEOWNERS`**, plus "Require review from Code Owners" on `main`. The owners are placeholders, so nobody has to approve a PR that changes the review gate itself, including a fork PR: `pull_request` runs the PR's own copy of the workflow.
 
 Before the webhook goes live:
 

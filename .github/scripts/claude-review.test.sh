@@ -23,7 +23,8 @@ run_block() { # run_block <workflow file> <step name>
     in_step && /^        run: \|$/ { in_run = 1 }
   ' "$workflows/$1"
 }
-for script in "coverage:Count the changed files Claude read" "post:Post the report"; do
+for script in "coverage:Count the changed files Claude read" "post:Post the report" \
+  "credentials:Check that git has no stored credentials"; do
   run_block security.yml "${script#*:}" > "$tmp/${script%%:*}.sh"
   run_block claude-code-review.yml "${script#*:}" > "$tmp/other.sh"
   check "${script%%:*} script: found" [ -s "$tmp/${script%%:*}.sh" ]
@@ -115,6 +116,37 @@ EXECUTION_FILE="$tmp/log.json" BASE_REF=main HEAD_SHA="$(git rev-parse HEAD)" GI
   GITHUB_OUTPUT="$tmp/output" bash -e "$tmp/coverage.sh"
 check "coverage: counts changed files that were opened" has "read=1" output
 check "coverage: leaves deleted files out of the total" has "total=2" output
+
+# Credentials check, in the same repo. Global and system config are left out.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+credentials() { # sets $code
+  bash -e "$tmp/credentials.sh" > "$tmp/log" 2>&1
+  code=$?
+}
+git remote add origin https://github.com/o/r.git
+credentials
+check "credentials: none, passes" [ "$code" -eq 0 ]
+
+git remote set-url origin https://x-access-token:dummy-token@github.com/o/r.git
+credentials
+check "credentials: token in the remote URL, fails" [ "$code" -ne 0 ]
+check "credentials: does not print the token" lacks "dummy-token" log
+
+# The action's helper: answers from GH_TOKEN, so it has nothing without one.
+git remote set-url origin https://x-access-token@github.com/o/r.git
+# shellcheck disable=SC2016 # expanded by the helper
+git config credential.https://github.com.helper '!f() { [ -n "$GH_TOKEN" ] || exit 0; echo username=x; echo "password=$GH_TOKEN"; }; f'
+(unset GH_TOKEN && credentials && exit "$code")
+check "credentials: helper without a token, passes" [ $? -eq 0 ]
+GH_TOKEN=dummy-token credentials
+check "credentials: helper with a token, fails" [ "$code" -ne 0 ]
+git config --unset credential.https://github.com.helper
+
+# actions/checkout v6 keeps its header in a file that the repo config includes.
+git config --file "$tmp/included" http.https://github.com/.extraheader "AUTHORIZATION: basic dummy"
+git config include.path "$tmp/included"
+credentials
+check "credentials: checkout header in an included file, fails" [ "$code" -ne 0 ]
 
 echo
 if [ "$failures" -gt 0 ]; then
