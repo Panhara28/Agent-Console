@@ -87,8 +87,10 @@ export class AuthService {
       // it creates. Without this, the new session would survive the disable (and come back on
       // re-enable) or the password change. FOR UPDATE rather than FOR SHARE: the rehash below
       // writes this row, and upgrading a shared lock while another writer waits would deadlock.
-      const current = await tx.$queryRaw<{ disabledAt: Date | null; passwordHash: string }[]>`
-        SELECT disabledAt, passwordHash FROM \`User\` WHERE id = ${user.id} FOR UPDATE`;
+      const current = await tx.$queryRaw<
+        { disabledAt: Date | null; passwordHash: string; mustChangePassword: number | boolean }[]
+      >`
+        SELECT disabledAt, passwordHash, mustChangePassword FROM \`User\` WHERE id = ${user.id} FOR UPDATE`;
       const row = current[0];
       if (!row || row.disabledAt !== null) return "disabled" as const;
       // The hash changed after it was verified: a password change, or another login of the same
@@ -113,14 +115,23 @@ export class AuthService {
         },
         tx,
       );
-      return issued.tokens;
+      return { tokens: issued.tokens, mustChangePassword: Boolean(row.mustChangePassword) };
     });
     if (tokens === "disabled" || tokens === "bad_password") {
       return this.loginFailed(tokens, client, user.id);
     }
 
     await this.limiter.resetEmail(user.email);
-    return { kind: "ok", user: { id: user.id, email: user.email, role: user.role }, tokens };
+    return {
+      kind: "ok",
+      user: {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+        mustChangePassword: tokens.mustChangePassword,
+      },
+      tokens: tokens.tokens,
+    };
   }
 
   /**
@@ -331,7 +342,7 @@ export class AuthService {
 
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, passwordHash: true, disabledAt: true },
+      select: { id: true, passwordHash: true, disabledAt: true, mustChangePassword: true },
     });
     if (!user || user.disabledAt !== null) return { kind: "invalid" };
 
@@ -354,7 +365,9 @@ export class AuthService {
       // without this, the new session would come back to life on re-enable).
       const changed = await tx.user.updateMany({
         where: { id: userId, passwordHash: user.passwordHash, disabledAt: null },
-        data: { passwordHash: newHash },
+        // The flag is cleared by the same update that replaces the hash, so there is no moment
+        // where the new password is set but the account is still restricted (or the reverse).
+        data: { passwordHash: newHash, mustChangePassword: false },
       });
       if (changed.count === 0) {
         const current = await tx.user.findUnique({
@@ -370,7 +383,7 @@ export class AuthService {
           actor,
           action: "user.password_changed",
           target,
-          metadata: { sessionsRevoked },
+          metadata: { sessionsRevoked, changeRequired: user.mustChangePassword },
           ...client,
         },
         tx,

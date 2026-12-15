@@ -274,6 +274,54 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
       ).expect(400),
     );
 
+    // Forced password change: an admin-chosen canary initial password, a blocked request (403
+    // password_change_required) carrying the real session cookies, and the change to a canary
+    // new password.
+    const initialCanary = `${CANARY}-initial-password`;
+    const forcedNewCanary = `${CANARY}-forced-new-password`;
+    secrets.add(initialCanary).add(forcedNewCanary);
+    const forced = await userWithPassword(prisma, {
+      password: initialCanary,
+      mustChangePassword: true,
+    });
+    const forcedLogin = keep(
+      await postJson(app, "/auth/login", { email: forced.email, password: initialCanary })
+        .set("User-Agent", `${CANARY}-forced-ua`)
+        .expect(200),
+    );
+    for (const cookie of parseSetCookies(forcedLogin).values()) secrets.add(cookie.value);
+    const forcedCookie = sessionCookieHeader(forcedLogin);
+    const blocked = keep(
+      await http()
+        .get("/users")
+        .set("Cookie", forcedCookie)
+        .set("Authorization", `Bearer ${CANARY}-auth`)
+        .expect(403),
+    );
+    expect(blocked.body).toEqual({
+      statusCode: 403,
+      error: "Forbidden",
+      message: "Password change required",
+      code: "password_change_required",
+    });
+    keep(
+      await postJson(
+        app,
+        "/auth/password",
+        { currentPassword: canaryPassword, newPassword: forcedNewCanary },
+        forcedCookie,
+      ).expect(403),
+    );
+    const forcedChanged = keep(
+      await postJson(
+        app,
+        "/auth/password",
+        { currentPassword: initialCanary, newPassword: forcedNewCanary },
+        forcedCookie,
+      ).expect(204),
+    );
+    for (const cookie of parseSetCookies(forcedChanged).values()) secrets.add(cookie.value);
+
     // The 500 must actually have been logged, or this test proves nothing about error logging.
     expect(logged.join("\n")).toContain("probe failure");
 
@@ -296,6 +344,8 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
     );
     expect(auditText).toContain("user.password_changed");
     expect(auditText).toContain("user.created");
+    // The forced change is recorded (flag included, not redacted) without any password.
+    expect(auditText).toContain('"changeRequired":true');
 
     for (const secret of secrets) {
       expect({ secret, inAudit: auditText.includes(secret) }).toEqual({ secret, inAudit: false });

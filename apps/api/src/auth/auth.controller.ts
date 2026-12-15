@@ -21,7 +21,12 @@ import {
   LoginRequestSchema,
   type MeResponse,
 } from "@agent-console/shared";
-import { Audited, Authenticated, Public } from "../access/access.decorators";
+import {
+  AllowPendingPasswordChange,
+  Audited,
+  Authenticated,
+  Public,
+} from "../access/access.decorators";
 import { clientInfo, type HttpRequest, type HttpResponse } from "../common/http";
 import { ZodValidationPipe } from "../common/zod-validation.pipe";
 import { AuthService } from "./auth.service";
@@ -112,6 +117,7 @@ export class AuthController {
    * user, including this one, and answers with new cookies.
    */
   @Authenticated()
+  @AllowPendingPasswordChange()
   @Audited("user.password_changed")
   @Post("password")
   @HttpCode(HttpStatus.NO_CONTENT)
@@ -147,11 +153,17 @@ export class AuthController {
   }
 
   @Authenticated()
+  @AllowPendingPasswordChange()
   @Get("me")
   me(@Req() req: HttpRequest): MeResponse {
     // AccessGuard has set req.auth for every @Authenticated route.
     const auth = req.auth;
     if (!auth) throw new UnauthorizedException();
-    return { id: auth.userId, email: auth.email, role: auth.role };
+    return {
+      id: auth.userId,
+      email: auth.email,
+      role: auth.role,
+      mustChangePassword: auth.mustChangePassword,
+    };
   }
 }

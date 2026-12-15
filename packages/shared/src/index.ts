@@ -20,6 +20,9 @@ export {
   type LoginRequest,
   MeResponseSchema,
   type MeResponse,
+  PASSWORD_CHANGE_REQUIRED,
+  PasswordChangeRequiredErrorSchema,
+  type PasswordChangeRequiredError,
   ChangePasswordRequestSchema,
   type ChangePasswordRequest,
 } from "./auth";

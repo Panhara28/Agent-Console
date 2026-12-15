@@ -58,14 +58,27 @@ describe("deadlock retry for admin changes (e2e)", () => {
     return Number(rows[0]?.n ?? 0);
   }
 
-  async function untilSomeTransactionWaits(): Promise<void> {
-    for (let i = 0; i < 100; i++) {
+  /**
+   * Resolves once some transaction is waiting for a lock (the request queued behind the holder).
+   * Bounded by time, not by a number of polls, and well inside the test's own timeout, so a
+   * request that never queues fails with a clear message (and what InnoDB saw) instead of a
+   * jest timeout.
+   */
+  async function untilSomeTransactionWaits(deadlineMs = 8_000): Promise<void> {
+    const deadline = Date.now() + deadlineMs;
+    while (Date.now() < deadline) {
       const rows = await observer.$queryRaw<{ n: bigint | number }[]>`
         SELECT COUNT(*) AS n FROM performance_schema.data_lock_waits`;
       if (Number(rows[0]?.n ?? 0) > 0) return;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    throw new Error("the request never waited for the admin lock");
+    const transactions = await observer.$queryRaw<Record<string, unknown>[]>`
+      SELECT trx_state, trx_operation_state, LEFT(trx_query, 120) AS query
+      FROM information_schema.INNODB_TRX`;
+    throw new Error(
+      `the request never waited for the admin lock within ${deadlineMs} ms; ` +
+        `open InnoDB transactions: ${JSON.stringify(transactions)}`,
+    );
   }
 
   type Scenario = {
@@ -144,9 +157,12 @@ describe("deadlock retry for admin changes (e2e)", () => {
       try {
         await untilSomeTransactionWaits();
       } finally {
-        proceed(); // always release the holder, so a failure can't leave a transaction open
-        await holder;
+        // Always release the holder and let the request finish, so a failure can't leave a
+        // transaction or an HTTP request open (which kept jest from exiting).
+        proceed();
+        await Promise.allSettled([holder, settled]);
       }
+      await holder;
       const res = await settled;
 
       expect(await deadlocks()).toBeGreaterThan(before); // a deadlock really happened
@@ -158,5 +174,8 @@ describe("deadlock retry for admin changes (e2e)", () => {
       });
       expect(rows).toBe(res.status === 200 ? 1 : 0);
     },
+    // Lock waits, a deadlock and up to two jittered retries: more than jest's default 5 s can be
+    // needed on a busy machine. The assertions are unchanged.
+    30_000,
   );
 });

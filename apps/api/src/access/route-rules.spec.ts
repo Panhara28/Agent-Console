@@ -5,8 +5,14 @@ import { DiscoveryModule, DiscoveryService, MetadataScanner, Reflector } from "@
 import { Test } from "@nestjs/testing";
 import { AppModule } from "../app.module";
 import { loadEnv } from "../config/env";
-import { Audited, Public, Roles } from "./access.decorators";
-import { findRouteRuleViolations } from "./route-rules";
+import {
+  AllowPendingPasswordChange,
+  Audited,
+  Authenticated,
+  Public,
+  Roles,
+} from "./access.decorators";
+import { findRouteRuleViolations, listRoutes } from "./route-rules";
 
 const config = loadEnv({
   DATABASE_URL: "mysql://u:p@127.0.0.1:1/none",
@@ -27,7 +33,84 @@ async function violationsFor(extra: Parameters<typeof AppModule.forRoot>[1] = []
   return result;
 }
 
+async function routesFor() {
+  const moduleRef = await Test.createTestingModule({
+    imports: [DiscoveryModule, AppModule.forRoot(config)],
+  }).compile();
+  const result = listRoutes(
+    moduleRef.get(DiscoveryService),
+    moduleRef.get(MetadataScanner),
+    moduleRef.get(Reflector),
+  );
+  await moduleRef.close();
+  return result;
+}
+
 describe("route access conventions", () => {
+  it("pins the routes that stay usable while a password change is pending", async () => {
+    // Adding to this list is a security decision: review it, don't just update the test.
+    const allowed = (await routesFor())
+      .filter((r) => r.allowsPendingPasswordChange)
+      .map((r) => r.route)
+      .sort();
+    expect(allowed).toEqual(["AuthController.changePassword", "AuthController.me"]);
+  });
+
+  it("lists routes with their full paths and rules", async () => {
+    const routes = await routesFor();
+    const byRoute = new Map(routes.map((r) => [r.route, r]));
+    expect(byRoute.get("UsersController.changeRole")).toMatchObject({
+      path: "/users/:id/role",
+      rule: { kind: "roles", roles: ["admin"] },
+    });
+    expect(byRoute.get("AuthController.me")).toMatchObject({
+      path: "/auth/me",
+      rule: { kind: "authenticated" },
+    });
+  });
+
+  it("detects @AllowPendingPasswordChange() at class level and on non-@Authenticated routes", async () => {
+    @AllowPendingPasswordChange()
+    @Controller("marked-class")
+    class MarkedClassController {
+      @Authenticated()
+      @Get()
+      read(): string {
+        return "x";
+      }
+    }
+    @Controller("marked-routes")
+    class MarkedRoutesController {
+      @Public()
+      @AllowPendingPasswordChange()
+      @Get("public")
+      open(): string {
+        return "x";
+      }
+      @Roles("admin")
+      @AllowPendingPasswordChange()
+      @Get("admin")
+      admin(): string {
+        return "x";
+      }
+      @Authenticated()
+      @AllowPendingPasswordChange()
+      @Get("fine")
+      fine(): string {
+        return "x";
+      }
+    }
+    @Module({ controllers: [MarkedClassController, MarkedRoutesController] })
+    class MarkedModule {}
+    expect((await violationsFor([MarkedModule])).sort()).toEqual(
+      [
+        "MarkedClassController.read: @AllowPendingPasswordChange() at class level",
+        "MarkedRoutesController.open: @AllowPendingPasswordChange() on a route that isn't @Authenticated()",
+        "MarkedRoutesController.admin: @AllowPendingPasswordChange() on a route that isn't @Authenticated()",
+      ].sort(),
+    );
+  });
+
   it("every route in the app has an access rule, and every state change is audited", async () => {
     expect(await violationsFor()).toEqual([]);
   });
