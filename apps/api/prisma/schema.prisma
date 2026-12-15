@@ -27,15 +27,18 @@ enum ActorType {
 }
 
 model User {
-  id           String    @id @default(uuid(7)) @db.Char(36)
+  id                 String    @id @default(uuid(7)) @db.Char(36)
   /// Stored normalised (see normalizeEmail in packages/shared).
-  email        String    @unique @db.VarChar(254)
-  passwordHash String    @db.VarChar(255)
-  role         Role      @default(viewer)
-  disabledAt   DateTime? @db.DateTime(3)
-  createdAt    DateTime  @default(now()) @db.DateTime(3)
-  updatedAt    DateTime  @updatedAt @db.DateTime(3)
-  sessions     Session[]
+  email              String    @unique @db.VarChar(254)
+  passwordHash       String    @db.VarChar(255)
+  role               Role      @default(viewer)
+  disabledAt         DateTime? @db.DateTime(3)
+  /// Set for admin-created users: until they change the admin-chosen password, their sessions
+  /// may only use the routes marked @AllowPendingPasswordChange. Cleared by a successful change.
+  mustChangePassword Boolean   @default(false)
+  createdAt          DateTime  @default(now()) @db.DateTime(3)
+  updatedAt          DateTime  @updatedAt @db.DateTime(3)
+  sessions           Session[]
 
   /// Serves the active-admin lock (src/users/admin-lock.ts): `WHERE role = 'admin' AND
   /// disabledAt IS NULL ... FOR UPDATE` then locks only the matching rows, not the whole table.
