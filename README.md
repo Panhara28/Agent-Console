@@ -137,6 +137,8 @@ All of these need an admin session except `POST /auth/password`, which any signe
 
 There is always at least one active admin: demoting or disabling the last one gives 409, even when two admins act on each other at the same moment (the change runs under a row lock on the active admins). Repeating a change that is already in place is a 200 with no audit row.
 
+If the database is busy (a row lock held for more than 3 s, an expired transaction, or a deadlock that persists after retries), any endpoint answers `503` with `Retry-After: 2` and writes nothing; clients should retry after that delay. See `docs/deploy-notes.md`.
+
 **Email addresses are ASCII only.** Emails are trimmed, lowercased and NFKC-normalised, then must match a plain ASCII pattern (no accents or internationalised addresses). That keeps the database's case- and accent-insensitive collation from treating two different accepted addresses as one account. Accepting non-ASCII addresses would need a binary collation on `User.email` first (see `docs/follow-ups.md`).
 
 ### Logging rule
