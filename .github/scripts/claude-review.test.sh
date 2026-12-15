@@ -120,7 +120,7 @@ check "coverage: leaves deleted files out of the total" has "total=2" output
 # Credentials check, in the same repo. Global and system config are left out.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 credentials() { # sets $code
-  bash -e "$tmp/credentials.sh" > "$tmp/log" 2>&1
+  REPO=o/r bash -e "$tmp/credentials.sh" > "$tmp/log" 2>&1
   code=$?
 }
 git remote add origin https://github.com/o/r.git
@@ -132,6 +132,10 @@ credentials
 check "credentials: token in the remote URL, fails" [ "$code" -ne 0 ]
 check "credentials: does not print the token" lacks "dummy-token" log
 
+git remote set-url origin https://dummy-token@github.com/o/r.git
+credentials
+check "credentials: token as the URL user name, fails" [ "$code" -ne 0 ]
+
 # The action's helper: answers from GH_TOKEN, so it has nothing without one.
 git remote set-url origin https://x-access-token@github.com/o/r.git
 # shellcheck disable=SC2016 # expanded by the helper
@@ -142,11 +146,32 @@ GH_TOKEN=dummy-token credentials
 check "credentials: helper with a token, fails" [ "$code" -ne 0 ]
 git config --unset credential.https://github.com.helper
 
+for scope in https://x-access-token@github.com https://github.com/o/r.git; do
+  git config "credential.$scope.helper" '!f() { echo username=x-access-token; echo password=dummy-token; }; f'
+  [ "$scope" = https://github.com/o/r.git ] && git config credential.useHttpPath true
+  credentials
+  check "credentials: helper only for $scope, fails" has "credential-helper" log
+  git config --unset "credential.$scope.helper"
+done
+
 # actions/checkout v6 keeps its header in a file that the repo config includes.
 git config --file "$tmp/included" http.https://github.com/.extraheader "AUTHORIZATION: basic dummy"
 git config include.path "$tmp/included"
 credentials
 check "credentials: checkout header in an included file, fails" [ "$code" -ne 0 ]
+git config --unset include.path
+
+credentials
+check "credentials: none again, passes" [ "$code" -eq 0 ]
+echo "[broken" >> .git/config
+credentials
+check "credentials: git can't read its config, fails" [ "$code" -ne 0 ]
+
+# shellcheck disable=SC2016 # literal text
+for workflow in security.yml claude-code-review.yml; do
+  check "$workflow: blanks the GitHub token for Claude" \
+    grep -qF 'settings: '"'"'{"env":{"GH_TOKEN":"","GITHUB_TOKEN":""}}'"'" "$workflows/$workflow"
+done
 
 echo
 if [ "$failures" -gt 0 ]; then
