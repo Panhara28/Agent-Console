@@ -91,7 +91,8 @@ A human adds these to the env example file (the agent can't edit it):
 
 Between 2a and 2b, on its own `chore/` branch:
 
-- [ ] **The Claude review jobs pass without posting a review** (seen on PR #9; the security review did post a report on PR #1). Find out why: permission denials, max turns, or a tool missing from the allowed list for `gh pr comment`. Then make the security job fail when no report is posted, and make the code review always post at least a short summary.
+- [x] **The Claude review jobs passed without posting a review.** The security review ended with its report as the final message and never ran `gh pr comment`; the code review plugin stops on draft and merged PRs, and almost every PR was marked ready only seconds before its merge. Now Claude runs in a read-only job and returns the report as structured output, and a second job posts it and fails if there is none.
+- [ ] **Review depth** (next PR, before 2b). The security review must read every changed file under `apps/*/src`, `packages/*/src` and `.github/workflows`: fail if any is unread, and warn for the rest. Today an incomplete review is only a warning, and on PR #9's diff it read 8 to 16 of 50 files.
 
 Before the webhook goes live:
 
