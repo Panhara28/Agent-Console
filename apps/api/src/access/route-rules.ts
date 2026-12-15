@@ -96,7 +96,8 @@ export function listRoutes(
     if (!instance || !metatype) continue;
     const classRule = reflector.get<AccessRule | undefined>(ACCESS_RULE, metatype);
     const classMarker = reflector.get<boolean | undefined>(ALLOW_PENDING_PASSWORD_CHANGE, metatype);
-    const classSkipsCsrf = reflector.get<boolean | undefined>(SKIP_CSRF, metatype) === true;
+    // Any truthy value, exactly as CsrfGuard reads it, so the scan can't miss one it honours.
+    const classSkipsCsrf = Boolean(reflector.get<unknown>(SKIP_CSRF, metatype));
     const prototype = Object.getPrototypeOf(instance) as Record<string, unknown>;
     for (const name of scanner.getAllMethodNames(prototype)) {
       const handler = prototype[name];
@@ -112,7 +113,7 @@ export function listRoutes(
         allowsPendingPasswordChange:
           reflector.get<boolean | undefined>(ALLOW_PENDING_PASSWORD_CHANGE, handler) === true,
         classAllowsPendingPasswordChange: classMarker === true,
-        skipsCsrf: reflector.get<boolean | undefined>(SKIP_CSRF, handler) === true,
+        skipsCsrf: Boolean(reflector.get<unknown>(SKIP_CSRF, handler)),
         classSkipsCsrf,
         verifiesWebhookSignature: (
           (Reflect.getMetadata(GUARDS_METADATA, handler) ?? []) as unknown[]

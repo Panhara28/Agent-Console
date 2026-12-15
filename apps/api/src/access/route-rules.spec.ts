@@ -1,4 +1,15 @@
-import { All, Body, Controller, Get, Module, Param, Post, Query, UseGuards } from "@nestjs/common";
+import {
+  All,
+  Body,
+  Controller,
+  Get,
+  Module,
+  Param,
+  Post,
+  Query,
+  SetMetadata,
+  UseGuards,
+} from "@nestjs/common";
 import { z } from "zod";
 import { ZodValidationPipe } from "../common/zod-validation.pipe";
 import { DiscoveryModule, DiscoveryService, MetadataScanner, Reflector } from "@nestjs/core";
@@ -12,6 +23,7 @@ import {
   Authenticated,
   Public,
   Roles,
+  SKIP_CSRF,
   SkipCsrf,
 } from "./access.decorators";
 import { findRouteRuleViolations, listRoutes } from "./route-rules";
@@ -97,6 +109,13 @@ describe("route access conventions", () => {
       signed(): string {
         return "x";
       }
+      @Public()
+      @SetMetadata(SKIP_CSRF, 1) // truthy is enough for CsrfGuard, so the scan must see it
+      @Audited("auth.logout")
+      @Post("raw-metadata")
+      rawMetadata(): string {
+        return "x";
+      }
       @Roles("admin")
       @SkipCsrf()
       @Get("read")
@@ -133,6 +152,7 @@ describe("route access conventions", () => {
       [
         "SkipsController.bare: @SkipCsrf() without WebhookSignatureGuard on the handler",
         "SkipsController.otherGuard: @SkipCsrf() without WebhookSignatureGuard on the handler",
+        "SkipsController.rawMetadata: @SkipCsrf() without WebhookSignatureGuard on the handler",
         "SkipsController.read: @SkipCsrf() without WebhookSignatureGuard on the handler",
         "ClassGuardController.receive: @SkipCsrf() without WebhookSignatureGuard on the handler",
         "ClassSkipController.receive: @SkipCsrf() at class level",
