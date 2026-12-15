@@ -26,8 +26,10 @@ export const OPERATOR_ROLES = ["operator", "approver", "admin"] as const satisfi
 /** Marks a state-changing route and names the audit action it records. Checked by a route scan test. */
 export const Audited = (action: AuditAction) => SetMetadata(AUDITED_ACTION, action);
 
-/** Exempts a route from the JSON + Origin check. Only for non-browser callers that
- * authenticate another way (e.g. signed GitHub webhooks). */
+/**
+ * Exempts a route from the JSON + Origin check. Only for signed webhooks: the route scan fails
+ * unless the same handler carries @UseGuards(WebhookSignatureGuard), and refuses it on a class.
+ */
 export const SkipCsrf = () => SetMetadata(SKIP_CSRF, true);
 
 /**

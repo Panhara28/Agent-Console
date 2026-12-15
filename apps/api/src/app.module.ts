@@ -6,6 +6,7 @@ import { AuthModule } from "./auth/auth.module";
 import { DatabaseBusyFilter } from "./common/database-busy.filter";
 import { ConfigModule } from "./config/config.module";
 import type { AppConfig } from "./config/env";
+import { GitHubModule } from "./github/github.module";
 import { HealthController } from "./health/health.controller";
 import { ReadyController } from "./health/ready.controller";
 import { PrismaModule } from "./prisma/prisma.module";
@@ -26,6 +27,7 @@ export class AppModule {
         AccessModule,
         AuthModule,
         UsersModule,
+        GitHubModule,
         ...extraImports,
       ],
       controllers: [HealthController, ReadyController],

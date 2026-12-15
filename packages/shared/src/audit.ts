@@ -17,6 +17,7 @@ export const AuditActionSchema = z.enum([
   "user.enabled",
   "user.password_changed",
   "user.password_change_failed",
+  "github.webhook_processed",
 ]);
 export type AuditAction = z.infer<typeof AuditActionSchema>;
 

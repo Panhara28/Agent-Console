@@ -5,6 +5,7 @@ import cookieParser from "cookie-parser";
 import { AppModule } from "./app.module";
 import { bodyParserErrorHandler } from "./common/body-parser-errors";
 import type { AppConfig } from "./config/env";
+import { isWebhookRequest, WEBHOOK_BODY_LIMIT } from "./github/webhook.constants";
 
 /** Largest accepted JSON body. Larger requests get 413 before any handler runs. */
 export const JSON_BODY_LIMIT = "100kb";
@@ -12,14 +13,22 @@ export const JSON_BODY_LIMIT = "100kb";
 /**
  * App-wide HTTP settings, shared by main.ts and the e2e tests so tests exercise the real setup.
  * The app must be created with { bodyParser: false }: only JSON bodies are parsed (no
- * urlencoded or multipart), with a size limit.
+ * urlencoded or multipart), with a size limit. The one exception is the GitHub webhook, whose
+ * body stays a raw Buffer until its signature is verified.
  */
 export function configureApp(app: INestApplication, config: AppConfig): INestApplication {
   const express = app as NestExpressApplication;
   express.disable("x-powered-by");
   express.set("trust proxy", config.TRUST_PROXY);
+  // Before the JSON parser, which then skips a body that was already read. No decompression: the
+  // signature covers the bytes as sent, and a compressed body could expand past the limit.
+  express.useBodyParser("raw", {
+    type: isWebhookRequest,
+    limit: WEBHOOK_BODY_LIMIT,
+    inflate: false,
+  });
   express.useBodyParser("json", { limit: JSON_BODY_LIMIT });
-  // Must come straight after the body parser: hides parse error messages, which quote the body.
+  // Must come straight after the body parsers: hides parse error messages, which quote the body.
   express.use(bodyParserErrorHandler);
   express.use(cookieParser());
   app.enableCors({

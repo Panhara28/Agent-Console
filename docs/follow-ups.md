@@ -46,6 +46,7 @@ Infrastructure:
 - [ ] Create the `migrator` and `app` database users and apply the grants (`docs/deploy-notes.md`). Re-run the app grants after every migration that adds a table.
 - [ ] `deploy/docker-compose.yml`: pass `MIGRATE_DATABASE_URL` to the `migrate` service only, and the app user's `DATABASE_URL` to `api`.
 - [ ] Set `TRUST_PROXY` and `WEB_ORIGIN` (https, `console.` domain) on the VPS.
+- [ ] **Set `NODE_ENV: production` for `api` (and `worker`) before the first deploy**, in `deploy/docker-compose.yml` or the future Dockerfiles. Nothing sets it today and it defaults to `development`, which turns off every production-only check at startup: https origins, the Redis password and the webhook secret (2a security review, second pass).
 
 ## Phase 1b requirements (from the 1a security review)
 
@@ -80,6 +81,33 @@ Done in Phase 1b (see `docs/plans/phase-1b.md`):
   - Login's second argon2 verify (only when the hash changed since the first check) runs under the user's row lock, inside the default 5 s interactive-transaction timeout. Consider an explicit timeout, or re-verifying outside the lock and looping once.
   - Password change's compare-and-swap is on hash equality, so a login that upgrades argon2 parameters at the same moment makes the change return 409 (the owner retries). Could compare by "current hash verifies" instead.
   - Login race tests cover only "the change commits first"; add the other order (login holds the row lock, a disable or password change waits, then revokes the new session).
+
+## Phase 2 (GitHub App)
+
+A human adds these to the env example file (the agent can't edit it):
+
+- [x] `GITHUB_WEBHOOK_SECRET=` with a comment: api only; at least 32 characters in production (`openssl rand -hex 32`); empty turns webhooks off outside production.
+- [ ] For 2b: `GITHUB_APP_ID=`, `GITHUB_APP_SLUG=` and `GITHUB_APP_PRIVATE_KEY_BASE64=` (api only; base64 of the whole PEM file on one line).
+
+Between 2a and 2b, on its own `chore/` branch:
+
+- [ ] **The Claude review jobs pass without posting a review** (seen on PR #9; the security review did post a report on PR #1). Find out why: permission denials, max turns, or a tool missing from the allowed list for `gh pr comment`. Then make the security job fail when no report is posted, and make the code review always post at least a short summary.
+
+Before the webhook goes live:
+
+- [ ] Rate and body-size limits for `/webhooks/github` at the reverse proxy (`docs/deploy-notes.md`).
+- [ ] The separate-env-files item under "DevOps" above now also protects the webhook secret, and from 2b the App's private key: do it before either reaches the server.
+
+Later:
+
+- [ ] **Webhook secret rotation without downtime:** accept the current and the previous secret (for example `GITHUB_WEBHOOK_SECRET_PREVIOUS`), compare against both in constant time, and log which one matched so the old one can be removed.
+- [ ] **Optional GitHub IP allowlist at the proxy** for `/webhooks/github`, from the `hooks` ranges in `https://api.github.com/meta`. The ranges change, so refresh them automatically. Defence in depth only: the signature stays the real check.
+- [ ] **Link pull requests to runs (Phase 3):** nullable `PullRequest.runId` with the `Run` model. Link only when `headRepoGithubId` is the connected repository (a fork can use any branch name), and compare `headRef` exactly in code, because the database collation ignores case.
+- [ ] Import the open pull requests when a repository is connected; until then only PRs with a new event show up.
+- [ ] Handle `installation` (deleted, suspended) and `repository` (renamed, transferred) events. Today a removed installation simply goes quiet.
+- [ ] Prune old `WebhookDelivery` rows (`receivedAt` is indexed). Keep them well past GitHub's redelivery window; after pruning, the ordering rules still stop an old event from changing newer state.
+- [ ] Two `pull_request` events from the same second that arrive out of order can leave the older state until the next event (GitHub's timestamps have one-second precision). **Before Phase 3 or 5 uses `headSha` or `state` for an approval or a run link, re-read the PR from the GitHub API at that moment** instead of trusting the stored row (2a security review #1).
+- [ ] Per-repository visibility: every signed-in user will see every connected repository.
 
 ## Phase 3/4 (jobs and clients)
 

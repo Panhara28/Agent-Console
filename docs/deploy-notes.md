@@ -86,6 +86,25 @@ It refuses an email that's already used and prints only the new user's id. It cr
 
 **Password-change limit.** `POST /auth/password` allows 5 attempts per user per 15 minutes, counted in Redis (the same fixed window as login). Someone holding a stolen session can use up the limit and block the real user from changing their password for up to 15 minutes; each lockout is audited once as `user.password_change_failed` with reason `rate_limited`. If Redis is down the endpoint answers 503.
 
+## GitHub webhooks
+
+**Configuration.** `GITHUB_WEBHOOK_SECRET` goes to the `api` service only, never to the worker or the web app. Production refuses to start without one of at least 32 characters; generate it with `openssl rand -hex 32` and paste the same value into the App's settings. Split the shared `.env` in `deploy/docker-compose.yml` first (see `docs/follow-ups.md`), because today every service receives the whole file.
+
+**First deploy (migration `github_integration`).** It only creates five new tables, so it can run while the old version serves traffic. `deploy.sh` runs the migration and restarts the API in one go, so the order is:
+
+1. Split the env files and set `GITHUB_WEBHOOK_SECRET` and **`NODE_ENV=production`** for `api`. `NODE_ENV` defaults to `development`, and nothing in `deploy/` sets it: without it the API starts even with no secret (webhooks answer 503), accepts a 16-character one, and also skips the https-origin and Redis-password checks. With it, a missing or short secret makes the new version refuse to start and the deploy fail.
+2. Keep the App's webhook **inactive**, and deploy.
+3. **Re-run the app user's grants** (see "Database users"). Until then every webhook for a connected repository answers 500 ("command denied"). The generated SQL starts with `REVOKE ALL PRIVILEGES`, so run all of it as one batch at a quiet moment: requests that land between the revoke and the grants fail too.
+4. Activate the webhook.
+
+**Failed deliveries.** GitHub doesn't retry on its own. After an outage or a 5xx, open the App's settings, Advanced, Recent Deliveries, and redeliver the failed ones, oldest first (GitHub keeps them for a few days). A delivery that was already processed answers `duplicate`, and an event older than the stored state isn't applied. One exception: pull request timestamps have one-second precision, so redelivering an event from the same second as a newer one can put a PR back to the older state until its next event. During a rollback to a version without this endpoint, webhooks get 404; redeliver them afterwards.
+
+**Reverse proxy.** Anyone can reach this path, and the API has to read the whole body (up to 1 MB) before it can check the signature. Limit the body size (1 MB) and the request rate for `/webhooks/github` at the proxy, with two rates: a generous one for GitHub's `hooks` ranges (`https://api.github.com/meta`) and a strict one for everyone else. GitHub doesn't retry a 429, so a limit that is too tight loses events: alert on 429s from those ranges and redeliver what was dropped. Being in GitHub's ranges proves nothing by itself, because anyone can point their own repository's webhook here; only the signature does. The proxy must pass the body through unchanged: anything that rewrites or decompresses it breaks the signature.
+
+**Refused signatures** log `Refused <n> webhook(s) with an invalid signature` at most once a minute and aren't audited. A steady stream means a wrong secret on one side, or someone probing.
+
+**Changing the secret.** The API accepts one secret at a time. Set the new value on the API and in the App's settings as close together as possible, while the repositories are quiet. Deliveries in between get 401. Whether redelivering them helps depends on GitHub signing the redelivery with the new secret, which we haven't confirmed yet (check 9 in `docs/github-app-smoke-test.md`); if it doesn't, the state catches up with each item's next event. A final event (a merged pull request, a completed run) may have no next event, so compare anything that looks stuck as open or in progress with GitHub. Zero-downtime rotation is a follow-up.
+
 ## Login rate limits and account lockout
 
 Login allows 5 attempts per account (counted on the stored, normalised email) and 20 per client IP in a fixed 15-minute window. Every attempt counts, successful or not, and a successful login then resets the account's counter.

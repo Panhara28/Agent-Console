@@ -16,7 +16,16 @@ describe("appUserGrantStatements", () => {
   });
 
   it("gives every other table read/write data access and no DDL", () => {
-    for (const table of ["User", "Session", "RefreshToken"]) {
+    for (const table of [
+      "User",
+      "Session",
+      "RefreshToken",
+      "Repository",
+      "PullRequest",
+      "CiCheck",
+      "Deployment",
+      "WebhookDelivery",
+    ]) {
       expect(sql).toContain(
         `GRANT SELECT, INSERT, UPDATE, DELETE ON \`agent_console\`.\`${table}\` TO 'app'@'%';`,
       );

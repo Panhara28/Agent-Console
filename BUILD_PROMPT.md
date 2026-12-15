@@ -157,6 +157,7 @@ This app runs an AI agent that writes code and has GitHub access, so treat it as
    - Contents: read and write (push branches only)
    - Pull requests: read and write
    - Checks and Actions: read
+   - Deployments: read (for `deployment_status` webhooks; approved 2026-12-15)
    - Issues: read and write
    - Metadata: read
    - No administration, workflows or secrets permissions.

@@ -89,6 +89,24 @@ const redisUrlSchema = z
     }
   }, "must be a redis:// or rediss:// URL");
 
+/** GitHub recommends a high-entropy secret; production refuses short ones. */
+const MIN_WEBHOOK_SECRET = 16;
+const MIN_WEBHOOK_SECRET_PRODUCTION = 32;
+
+/** Unset (or empty) means webhooks are off: the endpoint answers 503. Required in production. */
+const webhookSecretSchema = z
+  .string()
+  .optional()
+  .transform((value) => (value === "" ? undefined : value))
+  .refine(
+    (value) => value === undefined || value.length >= MIN_WEBHOOK_SECRET,
+    `must be at least ${MIN_WEBHOOK_SECRET} characters`,
+  )
+  .refine(
+    (value) => value === undefined || value === value.trim(),
+    "must not start or end with whitespace",
+  );
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -100,6 +118,7 @@ const envSchema = z
     WEB_ORIGIN: webOriginSchema,
     TRUST_PROXY: trustProxySchema,
     REDIS_URL: redisUrlSchema,
+    GITHUB_WEBHOOK_SECRET: webhookSecretSchema,
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === "production" && env.WEB_ORIGIN.some((o) => !o.startsWith("https://"))) {
@@ -114,6 +133,16 @@ const envSchema = z
         code: "custom",
         path: ["REDIS_URL"],
         message: "must include a password in production",
+      });
+    }
+    if (
+      env.NODE_ENV === "production" &&
+      (env.GITHUB_WEBHOOK_SECRET?.length ?? 0) < MIN_WEBHOOK_SECRET_PRODUCTION
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["GITHUB_WEBHOOK_SECRET"],
+        message: `is required in production, with at least ${MIN_WEBHOOK_SECRET_PRODUCTION} characters`,
       });
     }
   });

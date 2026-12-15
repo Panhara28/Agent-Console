@@ -19,3 +19,5 @@ if (!process.env.REDIS_URL) {
 // CI doesn't set WEB_ORIGIN; the e2e tests send this origin.
 process.env.WEB_ORIGIN ??= "http://localhost:3000";
 process.env.NODE_ENV ??= "test";
+// CI sets its own; locally any value works, because the tests sign with whatever the app uses.
+process.env.GITHUB_WEBHOOK_SECRET ??= "e2e-only-webhook-secret";

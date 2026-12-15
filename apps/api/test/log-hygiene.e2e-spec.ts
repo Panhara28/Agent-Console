@@ -4,6 +4,14 @@ import request from "supertest";
 import { PrismaService } from "../src/prisma/prisma.service";
 import { ProbeModule } from "./fixtures/probe.module";
 import {
+  connectRepository,
+  fixture,
+  from,
+  sendWebhook,
+  sign,
+  webhookSecret,
+} from "./github-webhooks";
+import {
   clearRedisPrefix,
   createTestApp,
   parseSetCookies,
@@ -327,6 +335,26 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
     );
     for (const cookie of parseSetCookies(forcedChanged).values()) secrets.add(cookie.value);
 
+    // GitHub webhooks: a canary in the body, the signature and the secret, for every outcome.
+    const repository = await connectRepository(prisma);
+    const hook = from(repository, fixture("pull_request.opened"));
+    hook.pull_request.title = `${CANARY}-title`;
+    const hookBody = JSON.stringify(hook);
+    secrets.add(webhookSecret()).add(sign(hookBody).slice("sha256=".length));
+    keep(await sendWebhook(app, "pull_request", hookBody).expect(200)); // processed
+    keep(await sendWebhook(app, "pull_request", hookBody).expect(200)); // duplicate
+    keep(await sendWebhook(app, "ping", hookBody).expect(200)); // ignored
+    keep(
+      await sendWebhook(app, "pull_request", hookBody, { signature: `${CANARY}-sig` }).expect(401),
+    );
+    const brokenBody = `{"title":"${CANARY}"x}`;
+    secrets.add(sign(brokenBody).slice("sha256=".length));
+    keep(await sendWebhook(app, "pull_request", brokenBody).expect(400));
+    hook.pull_request.head.sha = `${CANARY}-not-a-sha`;
+    keep(await sendWebhook(app, "pull_request", hook).expect(400));
+    // The refusal must actually have been logged, or this proves nothing about its content.
+    expect(logged.join("\n")).toContain("Refused 1 webhook(s) with an invalid signature");
+
     // 503: a login queued behind a held row lock gives up (DatabaseBusyFilter). Canary password,
     // cookies and Authorization header must reach neither its warning nor the response.
     const busyPassword = `${CANARY}-busy-password`;
@@ -388,6 +416,7 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
     );
     expect(auditText).toContain("user.password_changed");
     expect(auditText).toContain("user.created");
+    expect(auditText).toContain("github.webhook_processed");
     // The forced change is recorded (flag included, not redacted) without any password.
     expect(auditText).toContain('"changeRequired":true');
 
