@@ -66,22 +66,50 @@ export function toMariaDbUrl(databaseUrl: string): string {
     throw new Error("DATABASE_URL must be a mysql:// or mariadb:// URL");
   }
   url.protocol = "mariadb:";
-  if (!url.searchParams.has("allowPublicKeyRetrieval") && isLocalDatabaseHost(url.hostname)) {
-    url.searchParams.set("allowPublicKeyRetrieval", "true");
+  const query = parseDriverQuery(url.search);
+  if (!query.has("allowPublicKeyRetrieval") && isLocalDatabaseHost(url.hostname)) {
+    query.set("allowPublicKeyRetrieval", "true");
   }
-  url.searchParams.set(
+  query.set(
     "sessionVariables",
     JSON.stringify({
-      ...existingSessionVariables(url),
+      ...existingSessionVariables(query.get("sessionVariables")),
       innodb_lock_wait_timeout: LOCK_WAIT_TIMEOUT_SECONDS,
     }),
   );
+  url.search = serializeDriverQuery(query);
   return url.toString();
 }
 
-function existingSessionVariables(url: URL): Record<string, unknown> {
-  const raw = url.searchParams.get("sessionVariables");
-  if (raw === null) return {};
+/**
+ * Reads the query string the way the mariadb driver does: keys as written, values decoded with
+ * decodeURIComponent (so "%20" is a space and "+" stays a plus). URLSearchParams would decode
+ * "+" as a space and re-encode every value form-style, changing what the driver sees.
+ */
+function parseDriverQuery(search: string): Map<string, string> {
+  const query = new Map<string, string>();
+  for (const part of search.replace(/^\?/, "").split("&")) {
+    if (part === "") continue;
+    const equals = part.indexOf("=");
+    const key = equals === -1 ? part : part.slice(0, equals);
+    const raw = equals === -1 ? "" : part.slice(equals + 1);
+    try {
+      query.set(key, decodeURIComponent(raw));
+    } catch {
+      // Never echo the URL: it contains the password.
+      throw new Error("DATABASE_URL has a malformed query string");
+    }
+  }
+  return query;
+}
+
+/** The inverse of parseDriverQuery: every value encoded with encodeURIComponent. */
+function serializeDriverQuery(query: Map<string, string>): string {
+  return [...query].map(([key, value]) => `${key}=${encodeURIComponent(value)}`).join("&");
+}
+
+function existingSessionVariables(raw: string | undefined): Record<string, unknown> {
+  if (raw === undefined) return {};
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);

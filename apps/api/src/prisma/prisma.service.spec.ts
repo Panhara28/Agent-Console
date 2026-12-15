@@ -5,8 +5,21 @@ import {
   toMariaDbUrl,
 } from "./prisma.service";
 
+/**
+ * Decodes the query string exactly as mariadb 3.5's ConnectionOptions.parse does: values with
+ * decodeURIComponent, so "+" stays a literal plus (unlike URLSearchParams).
+ */
+function driverOptions(url: string): Record<string, string> {
+  const options: Record<string, string> = {};
+  const search = new URL(url).search.slice(1);
+  for (const part of search ? search.split("&") : []) {
+    const equals = part.indexOf("=");
+    options[part.slice(0, equals)] = decodeURIComponent(part.slice(equals + 1));
+  }
+  return options;
+}
 const sessionVariables = (url: string): unknown =>
-  JSON.parse(new URL(url).searchParams.get("sessionVariables") ?? "null");
+  JSON.parse(driverOptions(url).sessionVariables ?? "null");
 
 describe("toMariaDbUrl", () => {
   it("converts mysql:// to mariadb:// and allows public key retrieval", () => {
@@ -73,6 +86,33 @@ describe("lock wait timeout", () => {
       innodb_lock_wait_timeout: LOCK_WAIT_TIMEOUT_SECONDS,
       sql_mode: "STRICT_ALL_TABLES",
     });
+  });
+
+  it("hands the driver exactly the values in DATABASE_URL (spaces stay spaces, plus stays plus)", () => {
+    const vars = encodeURIComponent(JSON.stringify({ sql_mode: "A, B" }));
+    const url = toMariaDbUrl(
+      `mysql://app:pw@db.example.com:3306/x?sessionVariables=${vars}&connectAttributes=a%20b&tag=c+d&ssl=true`,
+    );
+    expect(url).not.toMatch(/A%2C\+B|a\+b/);
+    expect(driverOptions(url)).toEqual({
+      sessionVariables: JSON.stringify({
+        sql_mode: "A, B",
+        innodb_lock_wait_timeout: LOCK_WAIT_TIMEOUT_SECONDS,
+      }),
+      connectAttributes: "a b",
+      tag: "c+d",
+      ssl: "true",
+    });
+  });
+
+  it("rejects a malformed query string without echoing the URL", () => {
+    const url = "mysql://app:secret@db:3306/x?ssl=%E0%A4%A";
+    expect(() => toMariaDbUrl(url)).toThrow("DATABASE_URL has a malformed query string");
+    try {
+      toMariaDbUrl(url);
+    } catch (err) {
+      expect(String(err)).not.toContain("secret");
+    }
   });
 
   it.each(["not-json", "[1]", "5"])(
