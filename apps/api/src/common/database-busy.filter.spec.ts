@@ -18,7 +18,12 @@ const mysql = (code: string) => ({
 });
 
 function setup(type: "http" | "rpc" = "http") {
-  const adapter = { setHeader: jest.fn(), reply: jest.fn() };
+  const adapter = {
+    setHeader: jest.fn(),
+    reply: jest.fn(),
+    end: jest.fn(),
+    isHeadersSent: jest.fn(() => false),
+  };
   const filter = new DatabaseBusyFilter({ httpAdapter: adapter } as unknown as HttpAdapterHost);
   const response = { marker: "response" };
   const request = {
@@ -110,6 +115,15 @@ describe("DatabaseBusyFilter", () => {
     expect(adapter.reply).not.toHaveBeenCalled();
     expect(adapter.setHeader).not.toHaveBeenCalled();
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("ends a response whose headers were already sent instead of writing a 503", () => {
+    const { adapter, filter, host, response } = setup();
+    adapter.isHeadersSent.mockReturnValue(true);
+    filter.catch(prismaError("P2010", mysql("1205")), host);
+    expect(adapter.end).toHaveBeenCalledWith(response);
+    expect(adapter.setHeader).not.toHaveBeenCalled();
+    expect(adapter.reply).not.toHaveBeenCalled();
   });
 
   it("only answers HTTP requests itself", () => {

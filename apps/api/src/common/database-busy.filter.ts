@@ -63,6 +63,12 @@ export class DatabaseBusyFilter extends BaseExceptionFilter {
     const route = routeTemplate(request);
     this.logger.warn(`503 ${reason} (${err.code}) on ${method} ${route}`);
     const adapter = this.adapterHost.httpAdapter;
+    if (adapter.isHeadersSent(response)) {
+      // A response already under way (e.g. a stream) can't become a 503: end it, as Nest's
+      // default handler does.
+      adapter.end(response);
+      return;
+    }
     adapter.setHeader(response, "Retry-After", String(DATABASE_BUSY_RETRY_AFTER_SECONDS));
     adapter.reply(response, DATABASE_BUSY_BODY, HttpStatus.SERVICE_UNAVAILABLE);
   }
