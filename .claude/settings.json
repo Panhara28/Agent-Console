@@ -25,15 +25,15 @@
       "Bash(docker compose config *)"
     ],
     "ask": [
-      "Bash(git push *)",
-      "Bash(gh pr create *)",
       "Bash(docker build *)",
       "Bash(docker run *)",
-      "Bash(pnpm add *)",
-      "Bash(pnpm install *)",
-      "Bash(pnpm --filter api prisma migrate *)",
+      "Bash(gh pr create *)",
+      "Bash(git push *)",
       "Bash(npx *)",
-      "Bash(pnpm dlx *)"
+      "Bash(pnpm --filter api prisma migrate *)",
+      "Bash(pnpm add *)",
+      "Bash(pnpm dlx *)",
+      "Bash(pnpm install *)"
     ],
     "deny": [
       "Read(./.env)",
