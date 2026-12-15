@@ -63,7 +63,13 @@ describe("requests queued behind a held row lock (e2e)", () => {
       },
       { timeout: 30_000 },
     );
-    await lockTaken;
+    // If taking the lock fails, fail now instead of waiting for the jest timeout.
+    await Promise.race([
+      lockTaken,
+      holder.then(() => {
+        throw new Error("the holder ended without taking the lock");
+      }),
+    ]);
     return {
       /** Releases the lock and waits until the holder's transaction has ended. */
       async done(): Promise<void> {

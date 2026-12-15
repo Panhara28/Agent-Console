@@ -71,4 +71,4 @@ message: "The database is busy, try again" }` and `Retry-After: 2`. No shared-co
 
 - A login that gets 503 has already counted toward the login rate limiter (Redis), as before.
   The lock is taken only after the password verified, so a 503 reveals nothing exploitable.
-- A deadlocked request now ends within about 3 attempts × 5 s, instead of up to 50 s per wait.
+- Worst case for a request that keeps deadlocking: about 3 attempts × (`maxWait` 2 s + `timeout` 5 s) ≈ 21 s, plus jitter (corrected after the security review; the first draft said 3 × 5 s). Before, each lock wait alone could take 50 s. The reverse proxy's read timeout must exceed this (`docs/deploy-notes.md`).

@@ -344,7 +344,13 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
       },
       { timeout: 30_000 },
     );
-    await lockTaken;
+    // If taking the lock fails, fail now instead of waiting for the jest timeout.
+    await Promise.race([
+      lockTaken,
+      holder.then(() => {
+        throw new Error("the holder ended without taking the lock");
+      }),
+    ]);
     try {
       keep(
         await postJson(app, "/auth/login", { email: busy.email, password: busyPassword })
