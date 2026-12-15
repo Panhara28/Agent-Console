@@ -23,7 +23,7 @@ run_block() { # run_block <workflow file> <step name>
     in_step && /^        run: \|$/ { in_run = 1 }
   ' "$workflows/$1"
 }
-for script in "coverage:Count the changed files Claude read" "post:Post the report" \
+for script in "prepare:Prepare the read check" "coverage:Count the changed files Claude read" "post:Post the report" \
   "credentials:Check that git has no stored credentials"; do
   run_block security.yml "${script#*:}" > "$tmp/${script%%:*}.sh"
   run_block claude-code-review.yml "${script#*:}" > "$tmp/other.sh"
@@ -42,6 +42,8 @@ chmod +x "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH" POSTED="$tmp/posted"
 export REVIEW_NAME="Test review" PR_NUMBER=7 HEAD_SHA=abc123 RUN_URL=https://example.invalid/run
 
+# The required files are all read unless a test sets these.
+export REQUIRED_READ=2 REQUIRED_TOTAL=2 UNREAD_REQUIRED='[]'
 run_post() { # run_post <structured output> <read> <total> [analysis result]; sets $code
   : > "$POSTED"
   STRUCTURED_OUTPUT="$1" FILES_READ="$2" FILES_TOTAL="$3" ANALYSIS_RESULT="${4-success}" \
@@ -92,30 +94,124 @@ long="$(head -c 70000 /dev/zero | tr '\0' '@')"
 run_post "{\"status\":\"completed\",\"report\":\"$long\"}" 3 3
 check "long report: passes" [ "$code" -eq 0 ]
 check "long report: fits in a comment" [ "$(jq -Rs length "$POSTED")" -lt 65536 ]
-check "long report: says it was cut" has "Report cut at 60000" posted
+check "long report: says it was cut" has "Report cut at 50000" posted
 
-# Coverage, against a small repo: a and b changed, c only read, d deleted.
+# Required files.
+good='{"status":"completed","report":"All good"}'
+REQUIRED_READ=0 REQUIRED_TOTAL=0 run_post "$good" 1 1
+check "no required files: passes" [ "$code" -eq 0 ]
+# shellcheck disable=SC2016 # literal text
+REQUIRED_READ=1 REQUIRED_TOTAL=3 UNREAD_REQUIRED='["apps/api/src/a.ts","deploy/x` @someone\n# b"]' run_post "$good" 3 5
+check "required file unread: fails" [ "$code" -ne 0 ]
+check "required file unread: says so in the log" has "::error::Test review: read 1 of 3 required files" log
+check "required file unread: still posts the report" has "All good" posted
+# shellcheck disable=SC2016
+check "required file unread: lists it" has '- `apps/api/src/a.ts`' posted
+# shellcheck disable=SC2016
+check "required file unread: odd name can't leave its code span" has '- `deploy/x? @someone?# b`' posted
+REQUIRED_READ='' REQUIRED_TOTAL='' UNREAD_REQUIRED='' run_post "$good" 3 3
+check "required counts missing: fails" [ "$code" -ne 0 ]
+
+# The read check, against a small repo.
 repo="$tmp/repo"
 git init -q -b main "$repo"
+repo="$(cd "$repo" && pwd -P)"
 git -C "$repo" config user.email test@example.invalid
 git -C "$repo" config user.name test
 cd "$repo" || exit 1
-touch a c d && git add . && git commit -qm base && git update-ref refs/remotes/origin/main HEAD
-echo 1 > a && echo 1 > "b é" && git rm -q d && git add . && git commit -qm head
-cat > "$tmp/log.json" <<JSON
-[{"type":"system","subtype":"init"},
- {"type":"assistant","message":{"content":[
-   {"type":"text","text":"I read everything"},
-   {"type":"tool_use","name":"Read","input":{"file_path":"$repo/b é"}},
-   {"type":"tool_use","name":"Read","input":{"file_path":"$repo/b é"}},
-   {"type":"tool_use","name":"Grep","input":{"path":"$repo/a"}},
-   {"type":"tool_use","name":"Read","input":{"file_path":"$repo/c"}}]}}]
-JSON
-: > "$tmp/output"
-EXECUTION_FILE="$tmp/log.json" BASE_REF=main HEAD_SHA="$(git rev-parse HEAD)" GITHUB_WORKSPACE="$repo" \
+mkdir -p apps/api/src && touch apps/api/src/gone.ts && git add . && git commit -qm base
+git update-ref refs/remotes/origin/main HEAD
+git rm -q apps/api/src/gone.ts
+for file in apps/api/src/a.ts "apps/api/src/b é.ts" apps/api/prisma/m.sql packages/shared/src/c.ts .github/workflows/w.yml \
+  .github/scripts/s.sh .claude/settings.json deploy/d.yml apps/web/src/i.png apps/web/src/f.woff2 \
+  README.md apps/api/test/t.ts src/x.ts docs/apps/api/src/y.ts CLAUDE.md; do
+  mkdir -p "$(dirname "$file")" && echo 1 > "$file"
+done
+git add . && git commit -qm head
+HEAD_SHA="$(git rev-parse HEAD)"
+export HEAD_SHA BASE_REF=main GITHUB_WORKSPACE="$repo" RUNNER_TEMP="$tmp/runner" EXECUTION_FILE="$tmp/execution.json"
+mkdir "$RUNNER_TEMP"
+bash -e "$tmp/prepare.sh"
+files="$RUNNER_TEMP/read-check/files.json"
+jq -r '.[] | select(.required) | .path' "$files" | LC_ALL=C sort > "$tmp/required"
+check "required: exactly the files under the required paths" cmp -s "$tmp/required" <(printf '%s\n' .claude/settings.json \
+  .github/scripts/s.sh .github/workflows/w.yml apps/api/prisma/m.sql apps/api/src/a.ts "apps/api/src/b é.ts" \
+  apps/web/src/i.png deploy/d.yml packages/shared/src/c.ts)
+check "changed files: fonts and other paths are counted, deleted files aren't" [ "$(jq length "$files")" -eq 15 ]
+
+# Writes one Read call and its result as log lines.
+id=0
+read_text() { # read_text <path> <start> <lines> <total> [parent tool id]
+  id=$((id + 1))
+  jq -nc --arg id "t$id" --arg path "$repo/$1" --argjson start "$2" --argjson lines "$3" --argjson total "$4" --arg parent "${5:-}" '
+    ($parent | if . == "" then null else . end) as $parent
+    | {type: "assistant", parent_tool_use_id: $parent, message: {content: [{type: "tool_use", id: $id, name: "Read", input: {file_path: $path}}]}},
+      {type: "user", parent_tool_use_id: $parent, message: {content: [{type: "tool_result", tool_use_id: $id}]},
+       tool_use_result: {type: "text", file: {filePath: $path, startLine: $start, numLines: $lines, totalLines: $total}}}'
+}
+read_other() { # read_other <path> <is_error> <tool_use_result as JSON>
+  id=$((id + 1))
+  jq -nc --arg id "t$id" --arg path "$repo/$1" --argjson error "$2" --argjson result "$3" '
+    {type: "assistant", message: {content: [{type: "tool_use", id: $id, name: "Read", input: {file_path: $path}}]}},
+    {type: "user", message: {content: [{type: "tool_result", tool_use_id: $id, is_error: $error}]}, tool_use_result: $result}'
+}
+count() { # count < log lines; fills $tmp/output
+  jq -s . > "$EXECUTION_FILE"
+  : > "$tmp/output"
   GITHUB_OUTPUT="$tmp/output" bash -e "$tmp/coverage.sh"
-check "coverage: counts changed files that were opened" has "read=1" output
-check "coverage: leaves deleted files out of the total" has "total=2" output
+}
+unread() { grep '^unread_required=' "$tmp/output" | cut -d= -f2- | jq -e --arg path "$1" 'index([$path]) != null' > /dev/null; }
+was_read() { ! unread "$1"; }
+
+{
+  echo '{"type":"system","subtype":"init"}'
+  read_text apps/api/src/a.ts 1 10 30
+  read_text apps/api/src/a.ts 21 10 30
+  read_text apps/api/src/a.ts 11 10 30
+  read_text "apps/api/src/b é.ts" 1 1 1
+  read_text apps/api/prisma/m.sql 1 10 30
+  read_text apps/api/prisma/m.sql 12 19 30
+  read_text packages/shared/src/c.ts 1 1 1 parent-task
+  read_text .claude/settings.json 1 1 1
+  read_other .github/workflows/w.yml true '"Error: denied"'
+  read_other apps/web/src/i.png false '{"type":"image","file":{"type":"image/png"}}'
+  read_text README.md 1 1 1
+  read_text not/changed.ts 1 1 1
+  echo '{"type":"assistant","message":{"content":[{"type":"text","text":"I read deploy/d.yml"}]}}'
+} > "$tmp/lines"
+count < "$tmp/lines"
+check "read in parts that cover the file: read" was_read apps/api/src/a.ts
+check "name with a space and an accent: read" was_read "apps/api/src/b é.ts"
+check "image: read" was_read apps/web/src/i.png
+check "read with a gap: unread" unread apps/api/prisma/m.sql
+check "read by a subagent: unread" unread packages/shared/src/c.ts
+check "failed read: unread" unread .github/workflows/w.yml
+check "only claimed: unread" unread deploy/d.yml
+check "the base branch's copy of .claude: unread" unread .claude/settings.json
+check "counts: changed files" grep -qx "read=4" "$tmp/output"
+check "counts: total" grep -qx "total=15" "$tmp/output"
+check "counts: required read" grep -qx "required_read=3" "$tmp/output"
+check "counts: required total" grep -qx "required_total=9" "$tmp/output"
+
+# The hook reads the session transcript, which uses other key names.
+gate() { # gate < log lines; fills $tmp/decision
+  jq -c 'if has("tool_use_result") then .toolUseResult = .tool_use_result | del(.tool_use_result) else . end' > "$tmp/transcript.jsonl"
+  jq -nc --arg path "$tmp/transcript.jsonl" '{transcript_path: $path}' | bash "$RUNNER_TEMP/read-check/gate.sh" > "$tmp/decision"
+}
+gate < "$tmp/lines"
+check "hook: refuses the report while files are unread" \
+  jq -e '.hookSpecificOutput.permissionDecision == "deny" and (.hookSpecificOutput.permissionDecisionReason | contains("deploy/d.yml") and contains(".claude-pr/.claude/settings.json") and (contains("a.ts") | not))' "$tmp/decision" > /dev/null
+gate < "$tmp/lines" && gate < "$tmp/lines"
+check "hook: refuses a third time" [ -s "$tmp/decision" ]
+gate < "$tmp/lines"
+check "hook: then lets the report through" [ ! -s "$tmp/decision" ]
+rm "$RUNNER_TEMP/read-check/refused"
+
+while IFS= read -r path; do read_text "$path" 1 1 1; done < <(jq -r '.[] | select(.required) | .open' "$files") > "$tmp/lines"
+count < "$tmp/lines"
+check "all required files read: none unread" grep -qx 'unread_required=\[\]' "$tmp/output"
+gate < "$tmp/lines"
+check "all required files read: the hook accepts the report" [ ! -s "$tmp/decision" ]
 
 # Credentials check, in the same repo. Global and system config are left out.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -167,10 +263,13 @@ echo "[broken" >> .git/config
 credentials
 check "credentials: git can't read its config, fails" [ "$code" -ne 0 ]
 
-# shellcheck disable=SC2016 # literal text
+# shellcheck disable=SC2016 # jq and literal text
 for workflow in security.yml claude-code-review.yml; do
-  check "$workflow: blanks the GitHub token for Claude" \
-    grep -qF 'settings: '"'"'{"env":{"GH_TOKEN":"","GITHUB_TOKEN":""}}'"'" "$workflows/$workflow"
+  # The settings block is JSON.
+  awk '/^          settings: \|$/ { on = 1; next } on && !/^            / { exit } on' "$workflows/$workflow" > "$tmp/settings"
+  check "$workflow: blanks the GitHub token for Claude" jq -e '.env == {GH_TOKEN: "", GITHUB_TOKEN: ""}' "$tmp/settings" > /dev/null
+  check "$workflow: runs the hook before the report" \
+    jq -e '.hooks.PreToolUse[0] | .matcher == "StructuredOutput" and .hooks[0].command == "bash \"$RUNNER_TEMP/read-check/gate.sh\""' "$tmp/settings" > /dev/null
 done
 
 echo
