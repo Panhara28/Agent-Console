@@ -15,6 +15,7 @@ import {
   type LoginRateLimitOptions,
 } from "../src/auth/login-rate-limiter.service";
 import { PasswordService } from "../src/auth/password.service";
+import { type Fetch, GITHUB_FETCH } from "../src/github/github-app.client";
 import { PrismaService } from "../src/prisma/prisma.service";
 import { createRedisClient } from "../src/redis/redis.module";
 
@@ -30,7 +31,11 @@ export interface TestAppOptions {
   rateLimit?: Partial<LoginRateLimitOptions>;
   /** Replaces Nest's logger (the log-hygiene test captures everything logged). */
   logger?: LoggerService;
+  /** Answers the API's calls to GitHub. Without it every call fails: tests never use the network. */
+  githubFetch?: Fetch;
 }
+
+const noNetwork: Fetch = () => Promise.reject(new Error("e2e tests don't call GitHub"));
 
 /** The real app (same HTTP settings as main.ts), plus optional test-only modules. */
 export async function createTestApp(
@@ -49,6 +54,8 @@ export async function createTestApp(
   })
     .overrideProvider(LOGIN_RATE_LIMIT_OPTIONS)
     .useValue(rateLimit)
+    .overrideProvider(GITHUB_FETCH)
+    .useValue(options.githubFetch ?? noNetwork)
     .compile();
   const app = moduleRef.createNestApplication({
     bodyParser: false,
