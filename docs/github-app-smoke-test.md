@@ -70,7 +70,7 @@ call "$API/repositories/<id>/disable" -d '{}'                       # disable
 
 1. Create a private repository with a README and a small GitHub Actions workflow that runs on `pull_request`. For the deployment check, give one job an `environment: smoke`.
 2. 2b: before installing the App, call `POST /repositories` as an admin. Expect **404** with the install link.
-3. Install the App on that repository only, then call `POST /repositories` again. Expect **2xx**.
+3. Install the App on that repository only, then call `POST /repositories` again. Expect **2xx**. This step is required before merging: only real GitHub can prove that its token answer lists the repository, which the API insists on. If it answers 502 and the log says `mismatch`, stop and report it.
 4. 2b, least privilege: give the App one extra permission (for example Administration: read), accept it on the installation, and connect again. Expect **409**. Remove it, accept, and connect again. Expect **2xx**.
 
 5. Rename the repository on GitHub and connect it under its **old** name. Expect **404** saying it was renamed or moved. Connect it under the new name: **200**, with the same `id`.
