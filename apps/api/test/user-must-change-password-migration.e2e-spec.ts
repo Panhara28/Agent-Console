@@ -39,6 +39,8 @@ describe("User.mustChangePassword migration (e2e)", () => {
     await prisma.user.delete({ where: { id } });
   });
 
+  // Smoke check only: any earlier instant column change on User would also satisfy it. The real
+  // guarantee is that MySQL refuses ALGORITHM=INSTANT rather than rebuilding the table.
   it("was added instantly: InnoDB recorded a new row version instead of rebuilding the table", async () => {
     const rows = await prisma.$queryRaw<{ versions: bigint | number }[]>`
       SELECT TOTAL_ROW_VERSIONS AS versions FROM information_schema.INNODB_TABLES

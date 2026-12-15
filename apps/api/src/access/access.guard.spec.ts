@@ -1,9 +1,14 @@
 import { ForbiddenException, UnauthorizedException, type ExecutionContext } from "@nestjs/common";
-import type { Reflector } from "@nestjs/core";
+import { Reflector } from "@nestjs/core";
 import { PasswordChangeRequiredErrorSchema } from "@agent-console/shared";
 import type { HttpRequest, RequestAuth } from "../common/http";
 import { ACCESS_COOKIE } from "../common/tokens";
-import type { AccessRule } from "./access.decorators";
+import {
+  type AccessRule,
+  AllowPendingPasswordChange,
+  Authenticated,
+  Roles,
+} from "./access.decorators";
 import { AccessGuard } from "./access.guard";
 import type { SessionResolver } from "./session-resolver.service";
 
@@ -158,6 +163,65 @@ describe("AccessGuard", () => {
       await expect(run({ kind: "authenticated" }).result).rejects.toBeInstanceOf(
         UnauthorizedException,
       );
+    });
+  });
+
+  describe("with the real Reflector: the pending-password-change marker counts only on the handler", () => {
+    const flaggedUser: RequestAuth = { ...operator, mustChangePassword: true };
+
+    @AllowPendingPasswordChange() // class level: must NOT allow anything
+    @Authenticated()
+    class ClassMarked {
+      unmarked(): void {}
+      @Roles("operator")
+      rolesUnmarked(): void {}
+    }
+
+    @Authenticated()
+    class HandlerMarked {
+      @AllowPendingPasswordChange()
+      marked(): void {}
+      unmarked(): void {}
+    }
+
+    function runReal(controller: { prototype: object }, method: string) {
+      const resolve = jest.fn().mockResolvedValue(flaggedUser);
+      const guard = new AccessGuard(new Reflector(), { resolve } as unknown as SessionResolver);
+      const request: HttpRequest = {
+        method: "GET",
+        headers: {},
+        cookies: { [ACCESS_COOKIE]: "t" },
+      };
+      const context = {
+        getHandler: () => (controller.prototype as Record<string, unknown>)[method],
+        getClass: () => controller,
+        switchToHttp: () => ({ getRequest: () => request }),
+      } as unknown as ExecutionContext;
+      return { result: guard.canActivate(context), request };
+    }
+
+    it.each([
+      ["ClassMarked.unmarked", ClassMarked, "unmarked"],
+      ["ClassMarked.rolesUnmarked", ClassMarked, "rolesUnmarked"],
+      ["HandlerMarked.unmarked", HandlerMarked, "unmarked"],
+    ] as const)("refuses a flagged session on %s", async (_name, controller, method) => {
+      const { result, request } = runReal(controller, method);
+      const err = await result.then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(ForbiddenException);
+      expect(
+        PasswordChangeRequiredErrorSchema.safeParse((err as ForbiddenException).getResponse())
+          .success,
+      ).toBe(true);
+      expect(request.auth).toBeUndefined();
+    });
+
+    it("lets a flagged session through on a handler-level marker", async () => {
+      const { result, request } = runReal(HandlerMarked, "marked");
+      await expect(result).resolves.toBe(true);
+      expect(request.auth).toEqual(flaggedUser);
     });
   });
 });
