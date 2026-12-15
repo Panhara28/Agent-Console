@@ -1,3 +1,5 @@
+import { createPrivateKey } from "node:crypto";
+import { inspect } from "node:util";
 import type { INestApplication, LoggerService } from "@nestjs/common";
 import type Redis from "ioredis";
 import request from "supertest";
@@ -48,8 +50,11 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
   const spies: jest.SpyInstance[] = [];
 
   const capture = (...args: unknown[]) => {
+    // Objects in full: an error can hold a request with its headers.
     logged.push(
-      args.map((a) => (a instanceof Error ? `${a.message}\n${a.stack}` : String(a))).join(" "),
+      args
+        .map((a) => (typeof a === "string" ? a : inspect(a, { depth: 10, showHidden: true })))
+        .join(" "),
     );
   };
   const logger: LoggerService = {
@@ -385,9 +390,15 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
     expect(github.credentials.size).toBeGreaterThanOrEqual(4);
     for (const credential of github.credentials) secrets.add(credential);
     const keyBase64 = process.env.GITHUB_APP_PRIVATE_KEY_BASE64 ?? "";
-    const keyLines = Buffer.from(keyBase64, "base64").toString().split("\n").slice(1, -2);
-    expect(keyLines.length).toBeGreaterThan(10);
-    for (const line of [keyBase64, ...keyLines]) secrets.add(line);
+    // As GitHub supplies it (PKCS#1), and as Octokit gets it (PKCS#8), whose lines all differ.
+    const pem = Buffer.from(keyBase64, "base64").toString();
+    const converted = createPrivateKey(pem).export({ type: "pkcs8", format: "pem" }) as string;
+    const keyLines = [pem, converted].flatMap((key) => key.trim().split("\n").slice(1, -1));
+    expect(new Set(keyLines).size).toBeGreaterThan(40);
+    for (const line of [keyBase64, "PRIVATE KEY-----", ...keyLines]) {
+      // A last line of a few characters could match anything.
+      if (line.length >= 16) secrets.add(line);
+    }
 
     // 503: a login queued behind a held row lock gives up (DatabaseBusyFilter). Canary password,
     // cookies and Authorization header must reach neither its warning nor the response.
