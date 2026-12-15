@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Prisma } from "../generated/prisma/client";
 import { checkSuiteEvent, workflowRunEvent } from "./events/ci.event";
+import { deploymentStatusEvent } from "./events/deployment-status.event";
 import { pullRequestEvent } from "./events/pull-request.event";
 
 /**
@@ -21,6 +22,7 @@ export const WEBHOOK_EVENTS: ReadonlyMap<string, WebhookEvent> = new Map([
   ["pull_request", pullRequestEvent],
   ["workflow_run", workflowRunEvent],
   ["check_suite", checkSuiteEvent],
+  ["deployment_status", deploymentStatusEvent],
 ]);
 
 /**
