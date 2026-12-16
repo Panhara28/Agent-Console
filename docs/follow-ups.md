@@ -131,12 +131,10 @@ A human changes these in the env example file (the agent can't edit it):
 - [ ] Before 3e: replace the `CLAUDE_CODE_OAUTH_TOKEN` line with an empty `ANTHROPIC_API_KEY=` and a comment: model gateway only; never the api, worker, web app or sandbox. The CI secret `CLAUDE_CODE_OAUTH_TOKEN` in GitHub stays as it is for now.
 - [ ] `TOKEN_ENCRYPTION_KEY`: use an empty value. The placeholder isn't a valid key (`docs/plans/phase-3.md`).
 
-- [ ] **`Idempotency-Key` for state-changing endpoints that start jobs or create resources.** After a timeout, a proxy 504 or a dropped connection, a client can't tell whether its request was applied (see "Proxy read timeout" in `docs/deploy-notes.md`), and retrying a job start could run the agent twice (double cost, a duplicate PR). Today a retried `POST /users` answers 409 "email taken" for a user that was in fact created. Design to agree in the Phase 3 plan (needs a new table, so a schema change for approval):
-  - The client sends `Idempotency-Key: <uuid>`, one key per user action, reused on every retry of that action. Required on job-start endpoints; optional on `POST /users` and other creates.
-  - Scope keys per user, method and route template. Store the key, a hash of the validated body, the response status and body, and an expiry (e.g. 24 h). Never store cookies or tokens; login, refresh and logout are out of scope.
-  - Same key and same body: replay the stored response without running the handler again or writing another audit row. Same key with a different body: 422. Same key still in flight: 409 with `Retry-After`.
-  - Write the key row in the same transaction as the change, so a rolled-back request (503, 500) leaves no key behind and a retry runs it again. Enforce uniqueness with a unique index, not a read-then-insert.
-  - Phase 4 web: generate the key when the user submits, and reuse it when retrying after a 503 (honouring `Retry-After`), a 504 or a network error.
+- [x] **`Idempotency-Key` support** (PR 3a): the table, the service and the header, as designed in `docs/plans/phase-3.md`. The first endpoint that requires it is the security review start in 3b.
+- [ ] **Prune expired `IdempotencyKey` rows** (3b, with the queue sweeper; `expiresAt` is indexed). Until then rows only go away when the same key is used again after it expired.
+- [ ] **`Idempotency-Key` on `POST /users`.** Left out on purpose: hashing the body would store a fast, crackable hash of the initial password. A retried create still answers 409 "email taken" for a user that was in fact created. It needs a keyed hash (HMAC with a server secret) or a hash that leaves the password out.
+- [ ] Phase 4 web: generate the key when the user submits, and reuse it when retrying after a 503 or a 409 `idempotency_in_flight` (honouring `Retry-After`), a 504 or a network error.
 
 ## Phase 4 (web)
 

@@ -195,7 +195,7 @@ One commit each, with its tests.
 
 1. `IdempotencyKey` migration, grants and privilege tests.
 2. Idempotency service and the shared header schema. Tests: replay, 422, rollback, concurrent requests.
-3. CORS headers and the route-scan check for `@Headers`.
+3. CORS headers and the route-scan check for `@Headers`. _(Built as: Nest's `@Headers()` can't take a pipe, so the scan refuses it and `@RequiredIdempotencyKey()` validates the header.)_
 
 The first endpoint that uses it arrives in 3b; until then a test-only controller covers it.
 
@@ -204,7 +204,7 @@ The first endpoint that uses it arrives in 3b; until then a test-only controller
 1. Shared contracts for jobs, findings and events; audit actions.
 2. `Run`, `Job`, `JobEvent`, `Finding` and `PullRequest.runId` migration; grants.
 3. `POST /repositories/:id/security-reviews` (operator, approver, admin; key required); run and findings reads.
-4. BullMQ producer and sweeper. Tests: crash between commit and enqueue, duplicate delivery.
+4. BullMQ producer and sweeper (which also prunes expired idempotency keys). Tests: crash between commit and enqueue, duplicate delivery.
 5. `worker` access rule and route-scan rules.
 6. Internal routes. Tests: stale lease, replayed sequence number, disabled repository.
 7. One-repository `contents: read` token in `github-app.client.ts`.

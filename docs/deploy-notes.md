@@ -109,6 +109,12 @@ It refuses an email that's already used and prints only the new user's id. It cr
 
 **Changing the secret.** The API accepts one secret at a time. Set the new value on the API and in the App's settings as close together as possible, while the repositories are quiet. Deliveries in between get 401. Once both sides match, redeliver the refused ones, oldest first: GitHub signs a redelivery with the App's current secret (confirmed in the smoke test on 2026-12-16, check 9). A final event (a merged pull request, a completed run) may have no next event, so don't skip this. Zero-downtime rotation is a follow-up.
 
+## Idempotency keys (migration `idempotency_key`)
+
+Adds one table, `IdempotencyKey`, and changes nothing else, so the order is: run the migration, **re-run the app user's grants** (see "Database users"), then deploy. No endpoint uses the table until Phase 3b. Rolling back the app needs no down migration.
+
+A request that repeats a key waits up to 3 s for the first one and holds a database connection meanwhile, then answers 409 with `Retry-After: 2`. Rows hold the answer that was sent, never the request: only its hash.
+
 ## Login rate limits and account lockout
 
 Login allows 5 attempts per account (counted on the stored, normalised email) and 20 per client IP in a fixed 15-minute window. Every attempt counts, successful or not, and a successful login then resets the account's counter.

@@ -105,6 +105,15 @@ The e2e tests write to a real database and refuse any database whose name doesn'
 - POST, PUT, PATCH and DELETE requests must send `Content-Type: application/json` and an `Origin` listed in `WEB_ORIGIN`.
 - `AuditLog` is append-only: the runtime database user can only INSERT and SELECT on it. See `docs/deploy-notes.md`.
 
+### Idempotency-Key
+
+Endpoints that start a job require an `Idempotency-Key` header: one UUID per user action, reused on every retry of that action (the first such endpoint arrives in Phase 3b).
+
+- A repeated request gets the first answer again; nothing runs or is audited twice. Keys belong to one user and one route, and last 24 hours.
+- 400: the key is missing or not a UUID. 422 `idempotency_key_reused`: the key was used for a different request. 409 `idempotency_in_flight` with `Retry-After`: the first request is still running, so retry with the same key.
+- A request that fails leaves no key behind, so the same key can be retried.
+- In code: take the key with `@RequiredIdempotencyKey()` and make the whole change inside `IdempotencyService.run`. Don't use it on an endpoint whose body holds a secret, because a hash of the body is stored.
+
 ### Sign-in and sessions
 
 - `POST /auth/login` (email and password), `POST /auth/refresh`, `POST /auth/logout` (all with a JSON body, `{}` for refresh and logout) and `GET /auth/me`. `GET /audit-logs` is admin-only.
