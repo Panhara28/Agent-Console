@@ -26,6 +26,10 @@ describe("appUserGrantStatements", () => {
       "Deployment",
       "WebhookDelivery",
       "IdempotencyKey",
+      "Run",
+      "Job",
+      "JobEvent",
+      "Finding",
     ]) {
       expect(sql).toContain(
         `GRANT SELECT, INSERT, UPDATE, DELETE ON \`agent_console\`.\`${table}\` TO 'app'@'%';`,

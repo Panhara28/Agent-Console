@@ -72,7 +72,9 @@ describe("sessions with a pending password change (e2e)", () => {
     }
   }
 
-  const protectedRoutes = () => routes.filter((r) => r.rule?.kind !== "public");
+  // Worker routes never look at a session: see "refuses every session" below.
+  const protectedRoutes = () =>
+    routes.filter((r) => r.rule?.kind !== "public" && r.rule?.kind !== "worker");
   const label = (r: RouteInfo) => `${RequestMethod[r.method]} ${r.path} (${r.route})`;
   const flagOf = async (id: string) =>
     (await prisma.user.findUniqueOrThrow({ where: { id }, select: { mustChangePassword: true } }))
@@ -132,6 +134,15 @@ describe("sessions with a pending password change (e2e)", () => {
       // An empty body fails validation (400): the request got past the access guard.
       await postJson(app, "/auth/password", {}, cookie).expect(400);
     });
+  });
+
+  it("the worker's routes refuse every session, flagged or not", async () => {
+    const workerRoutes = routes.filter((r) => r.rule?.kind === "worker");
+    expect(workerRoutes).toHaveLength(3);
+    for (const mustChangePassword of [true, false]) {
+      const { cookie } = await signedInUser(prisma, "admin", { mustChangePassword });
+      for (const route of workerRoutes) expect((await call(route, cookie)).status).toBe(401);
+    }
   });
 
   it("control: an unflagged admin is never answered with password_change_required", async () => {

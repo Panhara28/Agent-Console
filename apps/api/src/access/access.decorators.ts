@@ -7,7 +7,10 @@ export const SKIP_CSRF = "access:skip-csrf";
 export const ALLOW_PENDING_PASSWORD_CHANGE = "access:allow-pending-password-change";
 
 export type AccessRule =
-  { kind: "public" } | { kind: "authenticated" } | { kind: "roles"; roles: readonly Role[] };
+  | { kind: "public" }
+  | { kind: "authenticated" }
+  | { kind: "roles"; roles: readonly Role[] }
+  | { kind: "worker" };
 
 /** Anyone, signed in or not. Use sparingly (health checks, login). */
 export const Public = () => SetMetadata(ACCESS_RULE, { kind: "public" } satisfies AccessRule);
@@ -20,6 +23,12 @@ export const Authenticated = () =>
 export const Roles = (...roles: [Role, ...Role[]]) =>
   SetMetadata(ACCESS_RULE, { kind: "roles", roles } satisfies AccessRule);
 
+/**
+ * Only the worker, with WORKER_API_TOKEN as a bearer token. Sessions are never looked at, so no
+ * user can reach these routes, not even an admin. The route scan keeps them under /internal/.
+ */
+export const WorkerOnly = () => SetMetadata(ACCESS_RULE, { kind: "worker" } satisfies AccessRule);
+
 /** Roles allowed on operator routes: approvers and admins can do everything operators can. */
 export const OPERATOR_ROLES = ["operator", "approver", "admin"] as const satisfies readonly Role[];
 
@@ -27,8 +36,9 @@ export const OPERATOR_ROLES = ["operator", "approver", "admin"] as const satisfi
 export const Audited = (action: AuditAction) => SetMetadata(AUDITED_ACTION, action);
 
 /**
- * Exempts a route from the JSON + Origin check. Only for signed webhooks: the route scan fails
- * unless the same handler carries @UseGuards(WebhookSignatureGuard), and refuses it on a class.
+ * Exempts a route from the JSON + Origin check. Only for callers that aren't browsers: the route
+ * scan fails unless the same handler carries @UseGuards(WebhookSignatureGuard) or @WorkerOnly(),
+ * and refuses it on a class.
  */
 export const SkipCsrf = () => SetMetadata(SKIP_CSRF, true);
 

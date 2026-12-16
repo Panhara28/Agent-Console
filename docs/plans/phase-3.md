@@ -1,6 +1,6 @@
 # Phase 3 plan: agent worker and security review
 
-Status: **approved** (2026-12-16), with decisions 1–6 as recommended, and these changes made by the approver the same day: the worker passes the source in as an unopened tarball and never runs git on it; the gateway holds an Anthropic API key, not a subscription token; nothing from the reviewed repository's Claude Code configuration is loaded; the unpacked files are checked against GitHub's file list. **Before PR 3e starts, the final sandbox section goes back to a human for review.**
+Status: **approved** (2026-12-16), with decisions 1–6 as recommended, and these changes made by the approver the same day: the worker passes the source in as an unopened tarball and never runs git on it; the gateway holds an Anthropic API key, not a subscription token; nothing from the reviewed repository's Claude Code configuration is loaded; the unpacked files are checked against GitHub's file list. The sandbox section was reviewed and approved again when PR 3a merged, with three additions: file contents are checked too, the gateway limits models and `max_tokens`, and finding text is shown as plain text. **Before PR 3e starts, the final sandbox section goes back to a human for review.**
 
 The spike ran on 2026-12-16 (results below).
 
@@ -45,6 +45,7 @@ The worker's Redis user is limited to the BullMQ keys, because Redis also holds 
 - The sandbox reaches only the model gateway: no GitHub, no package registries, no general DNS.
 - The gateway forwards only `POST /v1/messages` and its token-counting endpoint to `api.anthropic.com`, and replaces the per-job credential (sent as `x-api-key`) with the API key.
 - The gateway rejects request bodies that use server-side web tools, remote MCP servers or URL-sourced content: each is a way out to the internet through Anthropic's servers.
+- The gateway allows only an explicit list of models, from its own configuration, and refuses any other. It also refuses a request without `max_tokens` or with more than its cap. Both are checked on the parsed body, before anything is forwarded; the list and the cap are never taken from the sandbox.
 - The gateway enforces request, token and spend caps per job. The CLI's own limits aren't enough: anything that runs in the sandbox could call the gateway directly, and the spike showed that `--max-turns` doesn't count a subagent's turns.
 - The worker reaches only `api.github.com`, `codeload.github.com`, the API, Redis and the broker. GitHub's tarball endpoint answers with a redirect to `codeload.github.com` (checked 2026-12-16), so that host is needed; the sandbox reaches neither.
 
@@ -78,11 +79,14 @@ _(Changed at approval.)_ Nothing outside the sandbox parses repository content: 
 
 The work directory's own size limit is the backstop. There is no `.git` directory in the sandbox.
 
-4. **Check for missing files (inside the sandbox, before `claude` starts).** _(Approved 2026-12-16.)_ `.gitattributes` with `export-ignore` makes GitHub leave files out of the tarball, which would hide them from the review.
+4. **Check the files against GitHub's list (inside the sandbox, before `claude` starts).** _(Approved 2026-12-16.)_ `.gitattributes` can make GitHub leave files out of the tarball (`export-ignore`) or rewrite text in them (`export-subst`), which would hide code from the review or change it.
    - The worker reads the commit's full file list from GitHub's Git Trees API (`recursive=1`, same commit SHA, validated with zod) and passes it in with the tarball.
    - Every file and link on that list must exist after unpacking, compared by exact path. **If any is missing, the job fails** and names the first few paths.
+   - The list also has each file's git blob hash. The same hash is computed for every unpacked file (for a link, over its target). **If any differs, the job fails** in the same way.
+   - Git also changes honest files when it builds an archive: `eol=crlf` rewrites line endings and `ident` fills in `$Id$` (checked 2026-12-16). When a hash differs, exactly those two changes are undone and the file is hashed again. It passes only if that gives GitHub's hash, so nothing can hide behind them.
+   - A Git LFS pointer file matches its hash, but the real content is elsewhere. Pointers are reported as not reviewed.
    - If GitHub marks the list as truncated, the job fails too: the check can't be done.
-   - Submodules are on the list as commits, not files. They aren't in a tarball, so they are reported as not reviewed instead of failing the job.
+   - Submodules are on the list as commits, not files. They aren't in a tarball, so they are reported as not reviewed too, instead of failing the job.
 
 ### Only our configuration
 
@@ -141,7 +145,7 @@ Throwaway code and containers, all removed. Claude Code 2.1.348, gVisor `release
 7. A hostile tarball (absolute path, `..`, a link pointing outside, over a limit) fails the job and writes nothing outside the work directory.
 8. Tests show the sandbox holds no GitHub, Anthropic, database or Redis secret, and reaches only the gateway.
 9. A repository whose hook writes a marker file is reviewed, and the marker doesn't appear.
-10. A repository that hides a file with `export-ignore` fails the job.
+10. A repository that hides a file with `export-ignore`, or changes one with `export-subst`, fails the job. Submodules and Git LFS pointers are listed as not reviewed.
 11. A crashed worker or a lost enqueue never runs a job twice or leaves it running forever.
 
 ## Decisions (approved 2026-12-16)
@@ -187,6 +191,13 @@ Ids are uuid v7 `Char(36)` unless noted, dates `DateTime(3)`.
 - **IdempotencyKey:** `userId`, `method`, `route`, `key`, `requestHash`, `responseStatus`, `responseBody Json`, `expiresAt`. Unique `(userId, method, route, key)`; index `expiresAt`.
 - **PullRequest:** nullable `runId`. Nothing sets it until Phase 5 creates branches.
 
+Added while building 3b, inside the approved tables:
+
+- **Run and Job:** `createdAt` and `updatedAt`; **Job** also `startedAt` and `finishedAt`. The lease can't outlive the time limit without a start time.
+- **Job:** `sourceTokenIssuedAt` (one token per job) and `turns`.
+- **Run:** index `(startedById, createdAt)`, for the per-user limits.
+- **Finding:** `createdAt`, `updatedAt` and index `(jobId)`. **JobEvent:** `createdAt`. **PullRequest:** index `(runId)`.
+
 ## Steps
 
 One commit each, with its tests.
@@ -230,13 +241,18 @@ From the 3a security review:
 
 **Gate:** show the final sandbox section to a human and wait for their review before starting.
 
-1. Model gateway.
+1. Model gateway, with tests for the model list and the `max_tokens` cap.
 2. Broker. It spawns the `docker` CLI with an argument array, so no extra package.
-3. Tarball extractor and missing-file check, with hostile-archive and `export-ignore` tests. Our agent kit for the image. Sandbox and worker Dockerfiles (pinned CLI version).
+3. Tarball extractor and file check (paths and blob hashes), with hostile-archive, `export-ignore`, `export-subst` and LFS pointer tests. Our agent kit for the image. Sandbox and worker Dockerfiles (pinned CLI version).
 4. `ClaudeCliRunner` and the argument builder.
 5. Isolation tests (including the marker-file repository), orphan cleanup, docs and a human-run smoke test.
 
 Real jobs stay off until 3e is merged and the infrastructure is approved.
+
+## Requirements for Phase 4 (web)
+
+- **Finding text is untrusted model output**, and a reviewed repository can influence it. Render every field (title, description, exploit scenario, fix, file, category) and the live log as **plain text**: no markdown, no raw HTML, no `dangerouslySetInnerHTML`, and no automatic links. A URL in the text stays text.
+- Links in the UI are built only from our own data (repository, commit, pull request number), never from the model's text.
 
 ## Human-owned changes before real jobs run
 
@@ -260,8 +276,8 @@ TOKEN_ENCRYPTION_KEY=
 - The flags that ignore the repository's configuration belong to the pinned CLI version. Re-run the isolation test on every CLI upgrade.
 - API usage is billed per token, so the gateway's caps are also the budget control until Phase 7.
 - The broker has root-equivalent power on its host, which is why it runs on a separate VM (decision 1).
-- **Open question for the sandbox review before 3e:** the Git Trees answer also has each file's blob hash, so the check could compare content as well, and report Git LFS pointers as not reviewed. Only the missing-file check is approved so far.
-- **GitHub's tarball can leave out or change files.** `export-ignore` drops files: the missing-file check fails the job. `export-subst` rewrites placeholders inside files: the check compares paths, not content, so that stays a small accepted risk.
+- Submodules and Git LFS content are never reviewed. The run says so, but someone has to read it.
+- **GitHub's tarball can leave out or change files.** Comparing paths and blob hashes with GitHub's list fails the job in both cases (`export-ignore`, `export-subst`). The list comes from the same place as the tarball, so this catches a hostile repository, not a compromised GitHub.
 - The tarball is hostile input. It is opened only inside the sandbox, so a bug in the extractor or the decompressor is contained there, next to no real secret.
 - The worker still handles the raw bytes and follows one redirect. The fixed host list, the size limit and dropping the `Authorization` header cover that.
 - The worker, broker and gateway add credentials to create, store and rotate.

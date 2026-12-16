@@ -477,5 +477,6 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
         inResponses: false,
       });
     }
-  });
+    // The 503 case alone waits 3 s for a lock, on top of many argon2 hashes.
+  }, 20_000);
 });

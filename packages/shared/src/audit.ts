@@ -20,6 +20,10 @@ export const AuditActionSchema = z.enum([
   "github.webhook_processed",
   "repository.connected",
   "repository.disabled",
+  "run.requested",
+  "job.started",
+  "job.source_token_issued",
+  "job.finished",
 ]);
 export type AuditAction = z.infer<typeof AuditActionSchema>;
 

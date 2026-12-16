@@ -1,0 +1,57 @@
+import { z } from "zod";
+import { IdSchema } from "./ids";
+import { untrustedText } from "./text";
+
+/** Most severe first. */
+export const FINDING_SEVERITIES = ["critical", "high", "medium", "low", "info"] as const;
+export const FindingSeveritySchema = z.enum(FINDING_SEVERITIES);
+export type FindingSeverity = z.infer<typeof FindingSeveritySchema>;
+
+export const FINDING_STATUSES = ["open", "fixing", "fixed", "ignored"] as const;
+export const FindingStatusSchema = z.enum(FINDING_STATUSES);
+export type FindingStatus = z.infer<typeof FindingStatusSchema>;
+
+/**
+ * A job that reports more than this has failed (`invalid_output`). All of them are saved in one
+ * transaction, which must stay well below its 5 s limit even when every text is at its longest.
+ */
+export const MAX_FINDINGS_PER_JOB = 200;
+
+/** One finding as the agent reports it. Every text field is untrusted (see untrustedText). */
+export const AgentFindingSchema = z
+  .object({
+    severity: FindingSeveritySchema,
+    category: untrustedText(100).min(1),
+    file: untrustedText(1024).min(1),
+    line: z.number().int().min(1).max(10_000_000).nullable(),
+    title: untrustedText(300).min(1),
+    exploitScenario: untrustedText(8_000),
+    fix: untrustedText(8_000),
+  })
+  .strict();
+export type AgentFinding = z.infer<typeof AgentFindingSchema>;
+
+/** A stored finding. The text fields are still untrusted. */
+export const FindingSchema = AgentFindingSchema.extend({
+  id: z.string(),
+  runId: z.string(),
+  status: FindingStatusSchema,
+  createdAt: z.string(),
+}).strict();
+export type Finding = z.infer<typeof FindingSchema>;
+
+/** Paged by an exclusive id cursor. */
+export const FindingListQuerySchema = z
+  .object({
+    cursor: IdSchema.optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+    severity: FindingSeveritySchema.optional(),
+    status: FindingStatusSchema.optional(),
+  })
+  .strict();
+export type FindingListQuery = z.infer<typeof FindingListQuerySchema>;
+
+export const FindingPageSchema = z
+  .object({ items: z.array(FindingSchema), nextCursor: z.string().nullable() })
+  .strict();
+export type FindingPage = z.infer<typeof FindingPageSchema>;

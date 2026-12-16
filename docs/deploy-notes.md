@@ -111,9 +111,24 @@ It refuses an email that's already used and prints only the new user's id. It cr
 
 ## Idempotency keys (migration `idempotency_key`)
 
-Adds one table, `IdempotencyKey`, and changes nothing else, so the order is: run the migration, **re-run the app user's grants** (see "Database users"), then deploy. No endpoint uses the table until Phase 3b. Rolling back the app needs no down migration.
+Adds one table, `IdempotencyKey`, and changes nothing else, so the order is: run the migration, **re-run the app user's grants** (see "Database users"), then deploy. `POST /repositories/:id/security-reviews` uses it. Rolling back the app needs no down migration.
 
 A request that repeats a key waits up to 3 s for the first one and holds a database connection meanwhile, then answers 409 with `Retry-After: 2`. Rows hold the answer that was sent, never the request: only its hash.
+
+## Agent jobs (migration `runs_and_jobs`)
+
+Adds the tables `Run`, `Job`, `JobEvent` and `Finding`, and a nullable `runId` on `PullRequest`. In this order:
+
+1. **Block `/internal/` at the reverse proxy**, before anything else. Those routes are for the worker, which reaches the API over a private network. Match the path without regard to case, because the API does too (nginx: `location ~* ^/internal(/|$) { return 404; }`), and check that `/INTERNAL/` is blocked as well. The bearer token is the second barrier, not the only one.
+2. Run the migration. Adding the foreign key copies `PullRequest` and blocks writes to it meanwhile. A webhook that waits too long fails, so redeliver failed deliveries from the GitHub App's settings afterwards.
+3. **Re-run the app user's grants** (see "Database users").
+4. Deploy the API.
+
+Rolling back the app needs no down migration: older code ignores the new tables and column.
+
+**Configuration.** Leave `WORKER_API_TOKEN` empty until the sandbox is approved (PR 3e): empty turns agent jobs off. Later, generate it with `openssl rand -hex 32` and give it only to `api` and `worker`. The API accepts one value at a time, so a change interrupts running jobs: wait until none is running.
+
+**Redis.** BullMQ needs `maxmemory-policy noeviction`. Losing Redis loses no jobs, because the `Job` table is the source of truth.
 
 ## Login rate limits and account lockout
 

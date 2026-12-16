@@ -107,7 +107,7 @@ The e2e tests write to a real database and refuse any database whose name doesn'
 
 ### Idempotency-Key
 
-Endpoints that start a job require an `Idempotency-Key` header: one UUID per user action, reused on every retry of that action (the first such endpoint arrives in Phase 3b).
+Endpoints that start a job require an `Idempotency-Key` header: one UUID per user action, reused on every retry of that action (today: `POST /repositories/:id/security-reviews`).
 
 - A repeated request gets the first answer again; nothing runs or is audited twice. Keys belong to one user and one route, and last 24 hours.
 - 400: the key is missing or not a UUID. 422 `idempotency_key_reused`: the key was used for a different request. 409 `idempotency_in_flight` with `Retry-After`: the first request is still running, so retry with the same key.
@@ -175,6 +175,20 @@ If the database is busy (a row lock held for more than 3 s, an expired transacti
 - `apps/api/src/github/github-app.client.ts` is the only file that talks to GitHub: fixed host, no redirects, 5 s per call, no retries. Tokens cover one repository and only its metadata, and are never stored.
 - **`ciStatus`** is worked out from the head commit's newest run of each workflow (or app) and trigger: `failure` if any failed (or was cancelled), else `pending` if any is still running, else `success`. `none` means nothing has reported.
 - Only pull requests with an event since the repository was connected show up.
+
+### Security reviews and runs
+
+| Route                                     | Who                       | What                                                                                                            |
+| ----------------------------------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `POST /repositories/:id/security-reviews` | operator, approver, admin | Queues a review of the default branch: 202 with the run. Needs an `Idempotency-Key`. Body `{}`.                 |
+| `GET /runs`                               | any signed-in user        | Newest first. Query: `cursor`, `limit` (1 to 100, default 50), `repositoryId`, `status`.                        |
+| `GET /runs/:id`                           | any signed-in user        | One run, with its status, commit, cost and failure reason.                                                      |
+| `GET /runs/:id/findings`                  | any signed-in user        | Query: `cursor`, `limit`, `severity`, `status`. The text is untrusted model output: show it as plain text only. |
+
+- Limits (`apps/api/src/jobs/job-policy.ts`): one active review per repository (409 `review_already_active`); three active per user and ten started per hour (429 `review_limit_reached`).
+- `WORKER_API_TOKEN` (at least 32 characters) is shared by the API and the worker. Without it agent jobs are off: starting a review answers 503. Nothing runs the jobs until the worker arrives in PR 3c.
+- A job row commits first and its id goes to BullMQ afterwards. Every 30 seconds a sweeper in the API adds jobs the queue missed, fails jobs whose worker stopped reporting or that no worker started within two hours, and deletes expired idempotency keys.
+- `/internal/jobs/:id/start`, `/source-token` and `/events` are for the worker only (`@WorkerOnly()`, a bearer token). They never look at a session, and the reverse proxy must block `/internal/`.
 
 ### Pull requests from forks
 

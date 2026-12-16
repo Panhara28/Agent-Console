@@ -153,6 +153,21 @@ describe("loadEnv", () => {
     });
   });
 
+  describe("WORKER_API_TOKEN", () => {
+    it.each([undefined, ""])("is optional: %p turns agent jobs off", (value) => {
+      expect(loadEnv({ ...valid, WORKER_API_TOKEN: value }).WORKER_API_TOKEN).toBeUndefined();
+    });
+
+    it.each(["canary-of-only-31-characters-xx", `canary ${"x".repeat(32)}`])(
+      "rejects %j without echoing it",
+      (value) => {
+        const issues = issuesOf({ ...valid, WORKER_API_TOKEN: value }).join();
+        expect(issues).toContain("WORKER_API_TOKEN");
+        expect(issues).not.toContain("canary");
+      },
+    );
+  });
+
   describe("GITHUB_APP_*", () => {
     const { GITHUB_APP_ID, GITHUB_APP_SLUG, GITHUB_APP_PRIVATE_KEY_BASE64, ...without } = valid;
     const app = { GITHUB_APP_ID, GITHUB_APP_SLUG, GITHUB_APP_PRIVATE_KEY_BASE64 };

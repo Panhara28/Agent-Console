@@ -108,6 +108,26 @@ const webhookSecretSchema = z
     "must not start or end with whitespace",
   );
 
+const MIN_WORKER_TOKEN = 32;
+
+/**
+ * The secret the worker sends to the /internal routes. Unset (or empty) means agent jobs are off:
+ * starting a review and every /internal route answer 503. Not required in production, because
+ * jobs stay off until the sandbox is approved (docs/plans/phase-3.md, PR 3e).
+ */
+const workerTokenSchema = z
+  .string()
+  .optional()
+  .transform((value) => (value === "" ? undefined : value))
+  .refine(
+    (value) => value === undefined || /^[\x21-\x7e]+$/.test(value),
+    "must be printable ASCII without spaces",
+  )
+  .refine(
+    (value) => value === undefined || value.length >= MIN_WORKER_TOKEN,
+    `must be at least ${MIN_WORKER_TOKEN} characters`,
+  );
+
 /** An optional variable: an empty string (as in a copied example file) counts as unset. */
 const optionalString = z
   .string()
@@ -160,6 +180,7 @@ const envSchema = z
     TRUST_PROXY: trustProxySchema,
     REDIS_URL: redisUrlSchema,
     GITHUB_WEBHOOK_SECRET: webhookSecretSchema,
+    WORKER_API_TOKEN: workerTokenSchema,
     GITHUB_APP_ID: optionalString.pipe(
       z
         .string()

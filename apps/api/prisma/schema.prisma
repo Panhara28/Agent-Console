@@ -38,6 +38,68 @@ enum CiSource {
   check_suite
 }
 
+enum RunType {
+  security_review
+}
+
+/// Shared by Run and Job. Both move from queued to running to succeeded or failed, never back.
+enum RunStatus {
+  queued
+  running
+  succeeded
+  failed
+}
+
+/// The pipeline, in order.
+enum RunStage {
+  plan
+  code
+  test
+  security_review
+  pull_request
+  ci
+  merge
+  staging
+  production
+}
+
+/// See FailureReasonSchema in packages/shared.
+enum FailureReason {
+  source_error
+  sandbox_error
+  agent_error
+  invalid_output
+  turn_limit
+  cost_limit
+  time_limit
+  lease_expired
+  not_started
+  repository_disabled
+}
+
+enum JobEventType {
+  stage_changed
+  log
+  finding
+  job_finished
+}
+
+/// Most severe first.
+enum FindingSeverity {
+  critical
+  high
+  medium
+  low
+  info
+}
+
+enum FindingStatus {
+  open
+  fixing
+  fixed
+  ignored
+}
+
 model User {
   id                 String    @id @default(uuid(7)) @db.Char(36)
   /// Stored normalised (see normalizeEmail in packages/shared).
@@ -51,6 +113,7 @@ model User {
   createdAt          DateTime  @default(now()) @db.DateTime(3)
   updatedAt          DateTime  @updatedAt @db.DateTime(3)
   sessions           Session[]
+  runs               Run[]
 
   /// Serves the active-admin lock (src/users/admin-lock.ts): `WHERE role = 'admin' AND
   /// disabledAt IS NULL ... FOR UPDATE` then locks only the matching rows, not the whole table.
@@ -127,13 +190,15 @@ model Repository {
   pullRequests PullRequest[]
   ciChecks     CiCheck[]
   deployments  Deployment[]
+  runs         Run[]
+  findings     Finding[]
 
   /// Not unique: a deleted and recreated repository keeps its name but not its id.
   @@index([owner, name])
 }
 
 /// The latest known state of a pull request, from pull_request webhooks. Title and refs are
-/// untrusted text. The link to a run is added in Phase 3 (docs/plans/phase-2.md, decision 2).
+/// untrusted text.
 model PullRequest {
   id               String           @id @default(uuid(7)) @db.Char(36)
   repositoryId     String           @db.Char(36)
@@ -148,6 +213,9 @@ model PullRequest {
   /// Differs from Repository.githubRepoId for a fork; null when the fork was deleted.
   headRepoGithubId BigInt?
   baseRef          String           @db.VarChar(255)
+  /// The run that opened it. Nothing sets it before Phase 5.
+  runId            String?          @db.Char(36)
+  run              Run?             @relation(fields: [runId], references: [id], onDelete: SetNull)
   /// GitHub's updated_at: an event older than this is not applied.
   githubUpdatedAt  DateTime         @db.DateTime(3)
   createdAt        DateTime         @default(now()) @db.DateTime(3)
@@ -155,6 +223,7 @@ model PullRequest {
 
   @@unique([repositoryId, number])
   @@index([repositoryId, headSha])
+  @@index([runId])
 }
 
 /// One workflow run or check suite. Keyed by commit, because CI events can arrive before the
@@ -239,4 +308,117 @@ model IdempotencyKey {
 
   @@unique([userId, method, route, key])
   @@index([expiresAt])
+}
+
+/// One piece of work started by a user, such as a security review of the default branch.
+model Run {
+  id           String     @id @default(uuid(7)) @db.Char(36)
+  repositoryId String     @db.Char(36)
+  repository   Repository @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
+  startedById  String     @db.Char(36)
+  startedBy    User       @relation(fields: [startedById], references: [id], onDelete: Restrict)
+  type         RunType
+  status       RunStatus  @default(queued)
+  stage        RunStage
+  /// Set when the worker asks for the source.
+  commitSha    String?    @db.Char(40)
+  costUsd      Decimal    @default(0) @db.Decimal(10, 4)
+  startedAt    DateTime?  @db.DateTime(3)
+  finishedAt   DateTime?  @db.DateTime(3)
+  createdAt    DateTime   @default(now()) @db.DateTime(3)
+  updatedAt    DateTime   @updatedAt @db.DateTime(3)
+
+  jobs         Job[]
+  events       JobEvent[]
+  findings     Finding[]
+  pullRequests PullRequest[]
+
+  @@index([repositoryId, createdAt])
+  @@index([startedById, createdAt])
+}
+
+/// One agent execution. The row is also the queue's outbox: it commits as `queued`, and the API
+/// (or its sweeper) then adds its id to BullMQ. Only the first start moves it to `running`, so a
+/// duplicate in the queue is harmless.
+model Job {
+  id                  String         @id @default(uuid(7)) @db.Char(36)
+  runId               String         @db.Char(36)
+  run                 Run            @relation(fields: [runId], references: [id], onDelete: Restrict)
+  type                RunType
+  status              RunStatus      @default(queued)
+  attempt             Int            @default(1)
+  /// Last time it was added to BullMQ. Null: not yet.
+  enqueuedAt          DateTime?      @db.DateTime(3)
+  /// Proves that a worker runs this job. Kept after the end, so a repeated last report is accepted.
+  leaseId             String?        @db.Char(36)
+  leaseExpiresAt      DateTime?      @db.DateTime(3)
+  /// The GitHub token itself is never stored.
+  sourceTokenIssuedAt DateTime?      @db.DateTime(3)
+  /// Highest event sequence number stored.
+  lastSeq             Int            @default(0)
+  maxTurns            Int
+  maxCostUsd          Decimal        @db.Decimal(10, 4)
+  timeLimitSeconds    Int
+  turns               Int            @default(0)
+  inputTokens         Int            @default(0)
+  outputTokens        Int            @default(0)
+  costUsd             Decimal        @default(0) @db.Decimal(10, 4)
+  failureReason       FailureReason?
+  /// The agent's answer when it wasn't valid. Untrusted, and never sent to browsers.
+  rawResult           String?        @db.MediumText
+  startedAt           DateTime?      @db.DateTime(3)
+  finishedAt          DateTime?      @db.DateTime(3)
+  createdAt           DateTime       @default(now()) @db.DateTime(3)
+  updatedAt           DateTime       @updatedAt @db.DateTime(3)
+
+  events   JobEvent[]
+  findings Finding[]
+
+  @@index([runId])
+  @@index([status, enqueuedAt])
+  @@index([status, leaseExpiresAt])
+}
+
+/// What the worker reported, in order. Payloads hold untrusted text.
+model JobEvent {
+  /// Grows within a job, because its events are stored under the job's row lock: the SSE event id.
+  id        BigInt       @id @default(autoincrement())
+  runId     String       @db.Char(36)
+  run       Run          @relation(fields: [runId], references: [id], onDelete: Restrict)
+  jobId     String       @db.Char(36)
+  job       Job          @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  seq       Int
+  type      JobEventType
+  payload   Json
+  createdAt DateTime     @default(now()) @db.DateTime(3)
+
+  @@unique([jobId, seq])
+  @@index([runId, id])
+}
+
+/// Written only when its job succeeds. Every text column is untrusted model output.
+model Finding {
+  id              String          @id @default(uuid(7)) @db.Char(36)
+  repositoryId    String          @db.Char(36)
+  repository      Repository      @relation(fields: [repositoryId], references: [id], onDelete: Restrict)
+  runId           String          @db.Char(36)
+  run             Run             @relation(fields: [runId], references: [id], onDelete: Restrict)
+  jobId           String          @db.Char(36)
+  job             Job             @relation(fields: [jobId], references: [id], onDelete: Restrict)
+  severity        FindingSeverity
+  category        String          @db.VarChar(100)
+  file            String          @db.VarChar(1024)
+  line            Int?
+  title           String          @db.VarChar(300)
+  exploitScenario String          @db.Text
+  fix             String          @db.Text
+  status          FindingStatus   @default(open)
+  /// SHA-256 (hex), computed by the API: recognises the same finding in a later run.
+  fingerprint     String          @db.Char(64)
+  createdAt       DateTime        @default(now()) @db.DateTime(3)
+  updatedAt       DateTime        @updatedAt @db.DateTime(3)
+
+  @@unique([runId, fingerprint])
+  @@index([repositoryId, fingerprint])
+  @@index([jobId])
 }

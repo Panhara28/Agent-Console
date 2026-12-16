@@ -5,6 +5,7 @@ import { z } from "zod";
 import { APP_CONFIG } from "../config/config.module";
 import type { AppConfig } from "../config/env";
 import { IdSchema, RefSchema } from "./events/fields";
+import { installationProblems } from "./installation-rules";
 
 export const GITHUB_API = "https://api.github.com";
 /** Per call, response body included. */
@@ -22,7 +23,9 @@ export type GitHubFailure =
   | "refused"
   | "unavailable"
   /** GitHub answered for another repository than the one the token covers. */
-  | "mismatch";
+  | "mismatch"
+  /** The installation is gone, suspended, or no longer has exactly the approved access. */
+  | "not_approved";
 
 /**
  * The only error this client throws. It never carries Octokit's error, which holds the request
@@ -107,6 +110,20 @@ const RepositorySchema = z.object({
   owner: z.object({ login: z.string().min(1).max(100) }),
   default_branch: RefSchema,
 });
+
+const BranchRefSchema = z.object({
+  object: z.object({ type: z.literal("commit"), sha: z.string().regex(/^[0-9a-f]{40}$/) }),
+});
+
+/** A token that only reads one repository's contents. Never log or store it. */
+export interface SourceToken {
+  token: string;
+  expiresAt: string;
+  owner: string;
+  name: string;
+  /** The newest commit of the default branch. */
+  commitSha: string;
+}
 
 export interface Installation {
   id: number;
@@ -227,6 +244,86 @@ export class GitHubAppClient {
       };
     } catch (err) {
       throw toGitHubError(err);
+    }
+  }
+
+  /**
+   * A `contents: read` token for exactly one repository, and the commit to read with it. The
+   * installation is checked again first: it may have changed since the repository was connected.
+   * The caller must revoke a token it doesn't hand out.
+   */
+  async createSourceToken(repository: {
+    installationId: number;
+    repositoryId: number;
+    owner: string;
+    name: string;
+  }): Promise<SourceToken> {
+    const { installationId, repositoryId, owner, name } = repository;
+    const installation = await this.findInstallation(owner, name);
+    if (
+      installation?.id !== installationId ||
+      installation.suspended ||
+      installationProblems(installation).length > 0
+    ) {
+      throw new GitHubError("not_approved");
+    }
+    let token: string | undefined;
+    try {
+      const issued = await this.appAuth({
+        type: "installation",
+        installationId,
+        repositoryIds: [repositoryId],
+        permissions: { contents: "read" },
+      });
+      if (!issued.token) throw new GitHubError("unavailable");
+      token = issued.token;
+      const permissions = issued.permissions ?? {};
+      // GitHub adds metadata: read to every token.
+      const tooMuch = Object.entries(permissions).some(
+        ([permission, level]) => !["contents", "metadata"].includes(permission) || level !== "read",
+      );
+      const { data } = await this.request("GET /repos/{owner}/{repo}", {
+        owner,
+        repo: name,
+        headers: { authorization: `bearer ${token}` },
+      });
+      const found = RepositorySchema.parse(data);
+      if (
+        tooMuch ||
+        permissions.contents !== "read" ||
+        issued.repositoryIds?.length !== 1 ||
+        issued.repositoryIds[0] !== repositoryId ||
+        found.id !== repositoryId
+      ) {
+        throw new GitHubError("mismatch");
+      }
+      const { data: ref } = await this.request("GET /repos/{owner}/{repo}/git/ref/{ref}", {
+        owner,
+        repo: name,
+        ref: `heads/${found.default_branch}`,
+        headers: { authorization: `bearer ${token}` },
+      });
+      return {
+        token,
+        expiresAt: issued.expiresAt,
+        owner: found.owner.login,
+        name: found.name,
+        commitSha: BranchRefSchema.parse(ref).object.sha,
+      };
+    } catch (err) {
+      if (token !== undefined) await this.revokeToken(token);
+      throw toGitHubError(err);
+    }
+  }
+
+  /** Never rejects: a token that can't be revoked still expires within an hour. */
+  async revokeToken(token: string): Promise<void> {
+    try {
+      await this.request("DELETE /installation/token", {
+        headers: { authorization: `bearer ${token}` },
+      });
+    } catch {
+      this.logger.warn("A source token couldn't be revoked; it expires within an hour");
     }
   }
 

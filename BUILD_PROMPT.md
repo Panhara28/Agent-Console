@@ -118,6 +118,7 @@ Each phase must meet the Definition of Done in `CLAUDE.md` and pass CI and the s
 
 **Phase 4: Dashboard UI**
 - Pages: Repositories, Runs, Run detail (React Flow pipeline + live log + findings), Findings (filter by severity and status), Audit log (admins only).
+- Finding text and the live log are untrusted model output: plain text only, no markdown, raw HTML or automatic links (see `docs/plans/phase-3.md`).
 - Finding cards with Fix it / Explain / Ignore buttons. Buttons are disabled for roles that aren't allowed to use them, and the API enforces the same rule.
 - **Accept when:** Playwright e2e covers login → run a review → see cards → Explain → Ignore with a reason.
 

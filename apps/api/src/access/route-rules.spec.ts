@@ -28,6 +28,7 @@ import {
   ALLOW_PENDING_PASSWORD_CHANGE,
   SKIP_CSRF,
   SkipCsrf,
+  WorkerOnly,
 } from "./access.decorators";
 import { findRouteRuleViolations, listRoutes } from "./route-rules";
 
@@ -76,8 +77,74 @@ describe("route access conventions", () => {
   it("pins the routes that skip the CSRF check", async () => {
     // Adding to this list is a security decision: review it, don't just update the test.
     const skipping = (await routesFor()).filter((r) => r.skipsCsrf || r.classSkipsCsrf);
-    expect(skipping.map((r) => [r.route, r.path, r.verifiesWebhookSignature])).toEqual([
-      ["WebhookController.receive", "/webhooks/github", true],
+    expect(
+      skipping.map((r) => [r.route, r.path, r.verifiesWebhookSignature, r.rule?.kind]).sort(),
+    ).toEqual([
+      ["InternalJobsController.events", "/internal/jobs/:id/events", false, "worker"],
+      ["InternalJobsController.sourceToken", "/internal/jobs/:id/source-token", false, "worker"],
+      ["InternalJobsController.start", "/internal/jobs/:id/start", false, "worker"],
+      ["WebhookController.receive", "/webhooks/github", true, "public"],
+    ]);
+  });
+
+  it("keeps @WorkerOnly() routes, and nothing else, under /internal/", async () => {
+    @Controller("outside")
+    class OutsideController {
+      @WorkerOnly()
+      @Get()
+      read(): string {
+        return "x";
+      }
+    }
+    @Controller("internal/mixed")
+    class InsideController {
+      @Public()
+      @Get("open")
+      open(): string {
+        return "x";
+      }
+      @Roles("admin")
+      @Get("admin")
+      admin(): string {
+        return "x";
+      }
+      @WorkerOnly()
+      @Get("ok")
+      ok(): string {
+        return "x";
+      }
+    }
+    @WorkerOnly()
+    @Controller("internal/class")
+    class ClassWorkerController {
+      @Get()
+      read(): string {
+        return "x";
+      }
+    }
+    @Controller(["internal/several", "several"])
+    class SeveralPathsController {
+      @WorkerOnly()
+      @Get()
+      read(): string {
+        return "x";
+      }
+    }
+    @Module({
+      controllers: [
+        OutsideController,
+        InsideController,
+        ClassWorkerController,
+        SeveralPathsController,
+      ],
+    })
+    class WorkerRoutesModule {}
+    expect((await violationsFor([WorkerRoutesModule])).sort()).toEqual([
+      "ClassWorkerController.read: @WorkerOnly() at class level",
+      "InsideController.admin: @WorkerOnly() and the /internal/ path must go together",
+      "InsideController.open: @WorkerOnly() and the /internal/ path must go together",
+      "OutsideController.read: @WorkerOnly() and the /internal/ path must go together",
+      "SeveralPathsController.read: several paths on one route; this scan checks only one",
     ]);
   });
 
@@ -153,11 +220,11 @@ describe("route access conventions", () => {
     class SkipsModule {}
     expect((await violationsFor([SkipsModule])).sort()).toEqual(
       [
-        "SkipsController.bare: @SkipCsrf() without WebhookSignatureGuard on the handler",
-        "SkipsController.otherGuard: @SkipCsrf() without WebhookSignatureGuard on the handler",
-        "SkipsController.rawMetadata: @SkipCsrf() without WebhookSignatureGuard on the handler",
-        "SkipsController.read: @SkipCsrf() without WebhookSignatureGuard on the handler",
-        "ClassGuardController.receive: @SkipCsrf() without WebhookSignatureGuard on the handler",
+        "SkipsController.bare: @SkipCsrf() without WebhookSignatureGuard or @WorkerOnly() on the handler",
+        "SkipsController.otherGuard: @SkipCsrf() without WebhookSignatureGuard or @WorkerOnly() on the handler",
+        "SkipsController.rawMetadata: @SkipCsrf() without WebhookSignatureGuard or @WorkerOnly() on the handler",
+        "SkipsController.read: @SkipCsrf() without WebhookSignatureGuard or @WorkerOnly() on the handler",
+        "ClassGuardController.receive: @SkipCsrf() without WebhookSignatureGuard or @WorkerOnly() on the handler",
         "ClassSkipController.receive: @SkipCsrf() at class level",
       ].sort(),
     );
