@@ -110,6 +110,24 @@ describe("database privileges for the app user (e2e)", () => {
     }
   });
 
+  it("can insert, complete and delete an idempotency key", async () => {
+    const userId = randomUUID();
+    const created = await app.idempotencyKey.create({
+      data: {
+        userId,
+        method: "POST",
+        route: "/test",
+        key: randomUUID(),
+        requestHash: randomBytes(32).toString("hex"),
+        responseStatus: 0,
+        responseBody: {},
+        expiresAt: new Date(),
+      },
+    });
+    await app.idempotencyKey.update({ where: { id: created.id }, data: { responseStatus: 201 } });
+    expect((await app.idempotencyKey.deleteMany({ where: { userId } })).count).toBe(1);
+  });
+
   it("has no DDL rights", async () => {
     await expect(app.$executeRaw(raw("ALTER TABLE `AuditLog` ADD COLUMN `x` INT"))).rejects.toThrow(
       /denied/i,

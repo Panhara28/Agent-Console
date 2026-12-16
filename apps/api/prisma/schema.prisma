@@ -216,3 +216,27 @@ model WebhookDelivery {
 
   @@index([receivedAt])
 }
+
+/// One row per applied request that carried an Idempotency-Key, written in the same transaction
+/// as its effects (src/idempotency/idempotency.service.ts). A rolled-back request leaves no row.
+model IdempotencyKey {
+  id             String   @id @default(uuid(7)) @db.Char(36)
+  /// No foreign key: checking one would lock the user's row during the insert, and a wait on that
+  /// lock would look like a request in flight with the same key.
+  userId         String   @db.Char(36)
+  method         String   @db.VarChar(8)
+  /// The route template, never the URL.
+  route          String   @db.VarChar(191)
+  /// The client's UUID, lowercase.
+  key            String   @db.Char(36)
+  /// SHA-256 (hex) of the validated route parameters and body. Never use a key on an endpoint
+  /// whose body holds a secret: the hash of a guessable value can be reversed.
+  requestHash    String   @db.Char(64)
+  responseStatus Int
+  responseBody   Json
+  expiresAt      DateTime @db.DateTime(3)
+  createdAt      DateTime @default(now()) @db.DateTime(3)
+
+  @@unique([userId, method, route, key])
+  @@index([expiresAt])
+}
