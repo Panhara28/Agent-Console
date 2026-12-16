@@ -20,7 +20,9 @@ Rules:
   - Call the agent only through the `AgentRunner` interface. The `claude -p` runner spawns the CLI with `child_process.spawn` (or `execFile`) and an argument array, never through a shell and never by building a command string from repo or user input.
   - Always pass `--output-format stream-json`, `--max-turns` and an explicit per-job-type `--allowedTools` list. Never use `--dangerously-skip-permissions` or a `bypassPermissions` permission mode.
   - Enforce a cost cap and a time limit by killing the process (and the sandbox) when either is reached.
-  - The sandbox environment contains only `CLAUDE_CODE_OAUTH_TOKEN` and a per-job, single-repo GitHub installation token. Never pass `ANTHROPIC_API_KEY`, database, Redis or JWT secrets, or the rest of `process.env`.
+  - The only credential in the sandbox is a per-job gateway credential that expires with the job. The CLI reads it from a variable named `ANTHROPIC_API_KEY`, but it is never the real key: the real Anthropic API key lives only in the model gateway, never in the worker or the sandbox.
+  - The per-job, single-repo GitHub token is used only by the worker, outside the sandbox, to read the commit's file list and download the tarball, and is then revoked. Never pass it into the sandbox.
+  - Never pass database, Redis or JWT secrets, `CLAUDE_CODE_OAUTH_TOKEN`, or the rest of `process.env` to the sandbox.
   - Validate every stream event and the final JSON with zod, and store invalid output as a failed job.
 - Write tests alongside the code: unit tests (Jest), API e2e tests (Supertest), and web e2e tests (Playwright) for user flows.
 - Use only the dependencies listed in `BUILD_PROMPT.md`. Ask before adding anything else.
