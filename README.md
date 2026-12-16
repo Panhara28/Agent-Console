@@ -184,18 +184,28 @@ If the database is busy (a row lock held for more than 3 s, an expired transacti
 | `GET /runs`                               | any signed-in user        | Newest first. Query: `cursor`, `limit` (1 to 100, default 50), `repositoryId`, `status`.                        |
 | `GET /runs/:id`                           | any signed-in user        | One run, with its status, commit, cost and failure reason.                                                      |
 | `GET /runs/:id/findings`                  | any signed-in user        | Query: `cursor`, `limit`, `severity`, `status`. The text is untrusted model output: show it as plain text only. |
+| `GET /runs/:id/events`                    | any signed-in user        | Live updates as server-sent events (see below).                                                                 |
 
 - Limits (`apps/api/src/jobs/job-policy.ts`): one active review per repository (409 `review_already_active`); three active per user and ten started per hour (429 `review_limit_reached`).
 - `WORKER_API_TOKEN` (at least 32 characters) is shared by the API and the worker. Without it agent jobs are off: starting a review answers 503. The worker takes no jobs either until the sandbox exists (PR 3e), so leave it empty until then.
 - A job row commits first and its id goes to BullMQ afterwards. Every 30 seconds a sweeper in the API adds jobs the queue missed, fails jobs whose worker stopped reporting or that no worker started within two hours, and deletes expired idempotency keys.
 - `/internal/jobs/:id/start`, `/source-token` and `/events` are for the worker only (`@WorkerOnly()`, a bearer token). They never look at a session, and the reverse proxy must block `/internal/`.
 
+**Live updates** (`GET /runs/:id/events`, `apps/api/src/runs/run-stream.service.ts`):
+
+- Each message is JSON in `data:` and matches `RunStreamMessageSchema` in `packages/shared`: `run`, `stage_changed`, `log` or `finding`. Log and finding text is untrusted: show it as plain text only.
+- `run` is the run as it is now. It comes first, again whenever the run changes, and last with the status `succeeded` or `failed`. The client must then close the stream, because an `EventSource` would connect again.
+- A `finding` is always `provisional`: a run that fails has no findings. The results are at `GET /runs/:id/findings`, once the run has succeeded.
+- **Resuming:** browsers reconnect by themselves and send `Last-Event-ID`, and the stream continues after that event. Without it, it starts from the beginning.
+- **Access:** the session is looked up before every read, and at least every 5 seconds. The stream ends when the session is revoked, the user is disabled or must change the password, or the access token expires (15 minutes) or is replaced by a refresh. Reconnecting with a valid session resumes it. A 401 means: refresh first, then open a new stream.
+- **Limits:** 10 open streams per user (429 `too_many_streams`) and 500 per API process (503). A client that reads nothing for 20 seconds is cut off. One that reads slowly can take that much longer to notice a revoked session, but gets nothing that was stored after it.
+
 **What the worker does** (`apps/worker`), one job at a time:
 
 1. Takes a job id from the queue and starts the job, which gives it a lease. Every report renews the lease.
 2. Gets a GitHub token for this one repository, reads the commit's file list, downloads the source as a tarball and revokes the token. It follows one redirect, only to `codeload.github.com`, without the `Authorization` header. It never unpacks the source or runs git.
 3. Hands the source to an `AgentRunner`. Its sandbox unpacks the source, compares every path and blob hash with GitHub's list, then runs the agent. Today only tests have a runner, which replays stored output.
-4. Accepts exactly one JSON block with findings. Anything else fails the job and keeps the raw answer. A job also fails at its turn, cost or time limit, or when the source doesn't match the list.
+4. Accepts exactly one JSON block with findings. Anything else fails the job and keeps the raw answer, which is never in the log that viewers see. A job also fails at its turn, cost or time limit, or when the source doesn't match the list.
 
 - Worker settings: `WORKER_API_TOKEN` (empty: jobs are off), `WORKER_API_URL` (the API's origin on the private network, such as `http://api:4000`) and `REDIS_URL`. With jobs on, `NODE_ENV` is required too, and except in development and tests the worker refuses to start if its environment has a database, GitHub App, webhook or Anthropic secret.
 - Submodules and Git LFS content can't be reviewed. The run's log names them.

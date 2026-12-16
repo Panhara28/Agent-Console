@@ -241,12 +241,21 @@ Built as follows, where the plan left it open:
 - The worker counts subagents' calls as turns and stops the job past the limit. It can't stop at the cost limit by itself, because the CLI reports the cost only at the end. The CLI's own budget and the gateway (3e) do that.
 - `ioredis` became a direct dependency of the worker (approved 2026-12-16): BullMQ needs it to connect. It is the version the API already uses.
 - `FailureReason` has a new value, `user_disabled` (approved 2026-12-16): disabling a user cancels the reviews they have queued, and a start checks the user again. `user_role_lost` does the same for a user who loses the operator role (a separate PR after 3c).
+- The worker runs one job at a time (`concurrency: 1` in `apps/worker/src/jobs/job-consumer.ts`). That limit is per worker process: two worker containers would run two jobs. Whether a global limit is needed is a decision for 3e.
 - `main.ts` has no runner yet, so a deployed worker takes no jobs, even with a token.
 
 ### PR 3d: live events
 
 1. `GET /runs/:id/events` with `Last-Event-ID`.
 2. Periodic session re-check, connection cap, heartbeat.
+
+Built as follows, where the plan left it open:
+
+- The access token is looked up again before every read, and at least every 5 seconds, with the same rule as any request. So a stream ends within about 5 seconds of its access token (15 minutes). A client that is still signed in reconnects and resumes.
+- The end of a run is sent from the `Run` row, not from the worker's `job_finished` event: the API can end a job without one, and can turn a reported success into a failure.
+- Findings are marked `provisional` in the stream. Only `GET /runs/:id/findings` has results.
+- Limits: 10 streams per user and 500 per API process. A client that stops reading is cut off after 20 seconds.
+- The worker keeps the agent's final answer out of the log, because an answer that fails validation must not reach browsers. A text is logged only once a tool call follows it, or when the run ends without an answer.
 
 ### PR 3e: sandbox and real runner
 

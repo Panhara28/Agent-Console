@@ -1,9 +1,21 @@
-import { Body, Controller, Get, Param, Post, Query, Req, Res } from "@nestjs/common";
+import type { ServerResponse } from "node:http";
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  Post,
+  Query,
+  Req,
+  Res,
+  UnauthorizedException,
+} from "@nestjs/common";
 import {
   EmptyBodySchema,
   type FindingListQuery,
   FindingListQuerySchema,
   type FindingPage,
+  LastEventIdSchema,
   RepositoryIdParamSchema,
   type Run,
   RunIdParamSchema,
@@ -12,15 +24,28 @@ import {
   type RunPage,
 } from "@agent-console/shared";
 import { Audited, Authenticated, OPERATOR_ROLES, Roles } from "../access/access.decorators";
-import { clientInfo, type HttpRequest, type HttpResponse, requireAuth } from "../common/http";
+import {
+  clientInfo,
+  headerValue,
+  type HttpRequest,
+  type HttpResponse,
+  requireAuth,
+} from "../common/http";
+import { ACCESS_COOKIE } from "../common/tokens";
 import { ZodValidationPipe } from "../common/zod-validation.pipe";
 import { RequiredIdempotencyKey } from "../idempotency/idempotency-key.decorator";
+import { RunStreamService } from "./run-stream.service";
 import { RunsService } from "./runs.service";
+
+const lastEventId = new ZodValidationPipe(LastEventIdSchema);
 
 /** Operators start runs; every signed-in user can see them, as they can the repositories. */
 @Controller()
 export class RunsController {
-  constructor(private readonly runs: RunsService) {}
+  constructor(
+    private readonly runs: RunsService,
+    private readonly streams: RunStreamService,
+  ) {}
 
   /** 202: the review is queued. Send the same Idempotency-Key when retrying. */
   @Roles(...OPERATOR_ROLES)
@@ -49,6 +74,25 @@ export class RunsController {
   @Get("runs/:id")
   get(@Param("id", new ZodValidationPipe(RunIdParamSchema)) id: string): Promise<Run> {
     return this.runs.get(id);
+  }
+
+  /** Server-sent events (RunStreamMessageSchema). Resumes after `Last-Event-ID`. */
+  @Authenticated()
+  @Get("runs/:id/events")
+  async events(
+    @Param("id", new ZodValidationPipe(RunIdParamSchema)) runId: string,
+    @Req() req: HttpRequest,
+    @Res() res: ServerResponse,
+  ): Promise<void> {
+    const after = lastEventId.transform(headerValue(req, "last-event-id"));
+    const { userId } = requireAuth(req);
+    const accessToken = req.cookies?.[ACCESS_COOKIE];
+    if (!accessToken) throw new UnauthorizedException();
+    const headersOnly = req.method === "HEAD";
+    await this.streams.stream(
+      { runId, userId, accessToken, after: BigInt(after || 0), headersOnly },
+      res,
+    );
   }
 
   @Authenticated()

@@ -19,6 +19,11 @@ import { type Fetch, GITHUB_FETCH } from "../src/github/github-app.client";
 import { JOB_QUEUE_OPTIONS, type JobQueueOptions } from "../src/jobs/job-queue.service";
 import { SWEEP_INTERVAL_MS } from "../src/jobs/job-sweeper.service";
 import { PrismaService } from "../src/prisma/prisma.service";
+import {
+  DEFAULT_RUN_STREAM_OPTIONS,
+  RUN_STREAM_OPTIONS,
+  type RunStreamOptions,
+} from "../src/runs/run-stream.service";
 import { createRedisClient } from "../src/redis/redis.module";
 
 export const TEST_ORIGIN = "http://localhost:3000";
@@ -35,6 +40,8 @@ export interface TestAppOptions {
   logger?: LoggerService;
   /** Answers the API's calls to GitHub. Without it every call fails: tests never use the network. */
   githubFetch?: Fetch;
+  /** Overrides for the event streams: tests don't wait for the real intervals. */
+  runStream?: Partial<RunStreamOptions>;
 }
 
 const noNetwork: Fetch = () => Promise.reject(new Error("e2e tests don't call GitHub"));
@@ -58,6 +65,8 @@ export async function createTestApp(
     .useValue(rateLimit)
     .overrideProvider(GITHUB_FETCH)
     .useValue(options.githubFetch ?? noNetwork)
+    .overrideProvider(RUN_STREAM_OPTIONS)
+    .useValue({ ...DEFAULT_RUN_STREAM_OPTIONS, ...options.runStream })
     .overrideProvider(SWEEP_INTERVAL_MS)
     .useValue(null)
     .overrideProvider(JOB_QUEUE_OPTIONS)
