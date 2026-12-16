@@ -191,6 +191,13 @@ Ids are uuid v7 `Char(36)` unless noted, dates `DateTime(3)`.
 - **IdempotencyKey:** `userId`, `method`, `route`, `key`, `requestHash`, `responseStatus`, `responseBody Json`, `expiresAt`. Unique `(userId, method, route, key)`; index `expiresAt`.
 - **PullRequest:** nullable `runId`. Nothing sets it until Phase 5 creates branches.
 
+Added while building 3b, inside the approved tables:
+
+- **Run and Job:** `createdAt` and `updatedAt`; **Job** also `startedAt` and `finishedAt`. The lease can't outlive the time limit without a start time.
+- **Job:** `sourceTokenIssuedAt` (one token per job) and `turns`.
+- **Run:** index `(startedById, createdAt)`, for the per-user limits.
+- **Finding:** `createdAt`, `updatedAt` and index `(jobId)`. **JobEvent:** `createdAt`. **PullRequest:** index `(runId)`.
+
 ## Steps
 
 One commit each, with its tests.

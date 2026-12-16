@@ -133,7 +133,10 @@ A human changes these in the env example file (the agent can't edit it):
 
 - [x] **`Idempotency-Key` support** (PR 3a): the table, the service and the header, as designed in `docs/plans/phase-3.md`. The first endpoint that requires it is the security review start in 3b.
 - [x] **Agent files corrected** (approved 2026-12-16): `.claude/agents/developer.md` and `.claude/agents/security-reviewer.md` now say the sandbox gets only a per-job gateway credential.
-- [ ] **Prune expired `IdempotencyKey` rows** (3b, with the queue sweeper, in small batches by id; `expiresAt` is indexed). Until then rows only go away when the same key is used again after it expired.
+- [x] **Prune expired `IdempotencyKey` rows** (3b, with the queue sweeper, in small batches by id; `expiresAt` is indexed). Done in `job-sweeper.service.ts`.
+- [ ] Add an empty `WORKER_API_TOKEN=` to the env example file, with a comment: api and worker only; at least 32 characters; empty turns agent jobs off.
+- [ ] Block `/internal/` at the reverse proxy before the 3b API is deployed (`docs/deploy-notes.md`).
+- [ ] Prune old `JobEvent` rows and `Job.rawResult`: nothing deletes them yet.
 - [ ] **`Idempotency-Key` on `POST /users`.** Left out on purpose: hashing the body would store a fast, crackable hash of the initial password. A retried create still answers 409 "email taken" for a user that was in fact created. It needs a keyed hash (HMAC with a server secret) or a hash that leaves the password out.
 - [ ] Phase 4 web: generate the key when the user submits, and reuse it when retrying after a 503 or a 409 `idempotency_in_flight` (honouring `Retry-After`), a 504 or a network error.
 
