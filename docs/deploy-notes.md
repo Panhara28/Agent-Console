@@ -142,6 +142,8 @@ The worker also needs `WORKER_API_URL`, the API's origin on the private network 
 
 Job limits (turns, cost, time, concurrency) are set in code (apps/api/src/jobs/job-policy.ts and the worker), not in env. Each worker process runs one job at a time.
 
+**Retention.** The API deletes a job's events (its live log) and raw answer 30 days after the job ended, in small batches every 30 seconds. Findings, runs and the audit log stay. The period is set in code (`apps/api/src/jobs/job-policy.ts`). Backups keep the deleted rows until they expire themselves.
+
 **Network.** The worker needs the API, Redis, `api.github.com` and `codeload.github.com`, and nothing else.
 
 **Stopping the worker** ends its current job, which is reported as failed. Set `stop_grace_period: 60s` for the worker before jobs are turned on. With Docker's default of 10 seconds, a worker that is waiting for a source token can be killed before it revokes it, and the token then stays valid for up to an hour. If the worker is killed, the API fails the job when its lease runs out, after at most 2 minutes.

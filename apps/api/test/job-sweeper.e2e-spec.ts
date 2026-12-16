@@ -4,7 +4,7 @@ import { JobQueuePayloadSchema } from "@agent-console/shared";
 import { Worker } from "bullmq";
 import type Redis from "ioredis";
 import { JobQueueService } from "../src/jobs/job-queue.service";
-import { REQUEUE_AFTER_MS, START_DEADLINE_MS } from "../src/jobs/job-policy";
+import { JOB_LOG_RETENTION_MS, REQUEUE_AFTER_MS, START_DEADLINE_MS } from "../src/jobs/job-policy";
 import { JobSweeper, PRUNE_BATCH } from "../src/jobs/job-sweeper.service";
 import { PrismaService } from "../src/prisma/prisma.service";
 import { createRedisClient } from "../src/redis/redis.module";
@@ -18,7 +18,7 @@ import {
   testConfig,
   testRedis,
 } from "./helpers";
-import { queuedJob, requestReview, startedJob } from "./jobs";
+import { finding, log, queuedJob, requestReview, startedJob, succeeded, usage } from "./jobs";
 
 describe("job queue and sweeper (e2e)", () => {
   const github = new FakeGitHub();
@@ -172,6 +172,85 @@ describe("job queue and sweeper (e2e)", () => {
     });
     await sweeper.sweep();
     expect(await prisma.idempotencyKey.count({ where: { userId } })).toBe(1);
+  });
+
+  describe("retention", () => {
+    const report = (job: { jobId: string; leaseId: string }, events: object[]) =>
+      asWorker(app, `/internal/jobs/${job.jobId}/events`, {
+        leaseId: job.leaseId,
+        events,
+      }).expect(200);
+    const eventsOf = (jobId: string) => prisma.jobEvent.count({ where: { jobId } });
+    const endedAt = (jobId: string, ago: number) =>
+      prisma.job.update({ where: { id: jobId }, data: { finishedAt: new Date(Date.now() - ago) } });
+
+    // The oldest events come first, and other test files leave some.
+    beforeEach(() => prisma.jobEvent.deleteMany());
+
+    it("deletes a job's events 30 days after it ended, and keeps its findings and audit", async () => {
+      const old = await startedJob(app, github);
+      await report(old, [log(1), finding(2), succeeded(3)]);
+      const recent = await startedJob(app, github);
+      await report(recent, [log(1), succeeded(2)]);
+      await endedAt(old.jobId, JOB_LOG_RETENTION_MS + 1_000);
+      await endedAt(recent.jobId, JOB_LOG_RETENTION_MS - 60_000);
+
+      await sweeper.sweep();
+      expect(await eventsOf(old.jobId)).toBe(0);
+      expect(await eventsOf(recent.jobId)).toBe(2);
+      expect(await prisma.finding.count({ where: { jobId: old.jobId } })).toBe(1);
+      expect(await jobRow(old.jobId)).toMatchObject({ status: "succeeded", turns: usage.turns });
+      expect(
+        await prisma.auditLog.count({ where: { targetId: old.run.id, action: "job.finished" } }),
+      ).toBe(1);
+    });
+
+    it("deletes more than one batch, also behind a job that isn't old yet", async () => {
+      const recent = await startedJob(app, github);
+      await report(recent, [log(1), succeeded(2)]);
+      const old = await startedJob(app, github);
+      await report(old, [succeeded(1)]);
+      await prisma.jobEvent.createMany({
+        data: Array.from({ length: PRUNE_BATCH + 5 }, (_, i) => ({
+          runId: old.run.id,
+          jobId: old.jobId,
+          ...log(i + 2),
+          type: "log" as const,
+        })),
+      });
+      await endedAt(old.jobId, JOB_LOG_RETENTION_MS + 1_000);
+      await sweeper.sweep();
+      expect(await eventsOf(old.jobId)).toBe(0);
+      expect(await eventsOf(recent.jobId)).toBe(2);
+    });
+
+    it("keeps the events of a job that is still running", async () => {
+      const job = await startedJob(app, github);
+      await report(job, [log(1)]);
+      await sweeper.sweep();
+      expect(await eventsOf(job.jobId)).toBe(1);
+    });
+
+    it("clears the raw answer of a failed job 30 days after it ended", async () => {
+      const failed = {
+        seq: 1,
+        type: "job_finished",
+        payload: { outcome: "failed", reason: "invalid_output", usage, rawResult: "not json" },
+      };
+      const old = await startedJob(app, github);
+      await report(old, [failed]);
+      const recent = await startedJob(app, github);
+      await report(recent, [failed]);
+      await endedAt(old.jobId, JOB_LOG_RETENTION_MS + 1_000);
+
+      await sweeper.sweep();
+      expect(await jobRow(old.jobId)).toMatchObject({
+        status: "failed",
+        failureReason: "invalid_output",
+        rawResult: null,
+      });
+      expect((await jobRow(recent.jobId)).rawResult).toBe("not json");
+    });
   });
 
   it("a failing step doesn't stop the later ones", async () => {
