@@ -13,5 +13,9 @@ module.exports = {
   },
   transformIgnorePatterns,
   // CI runs e2e tests without building first, so map the shared package to its source.
-  moduleNameMapper: { "^@agent-console/shared$": "<rootDir>/../../packages/shared/src" },
+  moduleNameMapper: {
+    "^@agent-console/shared$": "<rootDir>/../../packages/shared/src",
+    // worker.e2e-spec.ts runs the worker's sources, which import siblings with a .js extension.
+    "^(\\.{1,2}/.*)\\.js$": "$1",
+  },
 };
