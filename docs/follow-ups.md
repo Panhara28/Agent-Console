@@ -126,6 +126,11 @@ Later:
 
 ## Phase 3/4 (jobs and clients)
 
+A human changes these in the env example file (the agent can't edit it):
+
+- [ ] Before 3e: replace the `CLAUDE_CODE_OAUTH_TOKEN` line with an empty `ANTHROPIC_API_KEY=` and a comment: model gateway only; never the api, worker, web app or sandbox. The CI secret `CLAUDE_CODE_OAUTH_TOKEN` in GitHub stays as it is for now.
+- [ ] `TOKEN_ENCRYPTION_KEY`: use an empty value. The placeholder isn't a valid key (`docs/plans/phase-3.md`).
+
 - [ ] **`Idempotency-Key` for state-changing endpoints that start jobs or create resources.** After a timeout, a proxy 504 or a dropped connection, a client can't tell whether its request was applied (see "Proxy read timeout" in `docs/deploy-notes.md`), and retrying a job start could run the agent twice (double cost, a duplicate PR). Today a retried `POST /users` answers 409 "email taken" for a user that was in fact created. Design to agree in the Phase 3 plan (needs a new table, so a schema change for approval):
   - The client sends `Idempotency-Key: <uuid>`, one key per user action, reused on every retry of that action. Required on job-start endpoints; optional on `POST /users` and other creates.
   - Scope keys per user, method and route template. Store the key, a hash of the validated body, the response status and body, and an expiry (e.g. 24 h). Never store cookies or tokens; login, refresh and logout are out of scope.

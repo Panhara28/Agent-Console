@@ -1,8 +1,8 @@
 # Phase 3 plan: agent worker and security review
 
-Status: **approved** (2026-12-16), with decisions 1–6 as recommended and one change made at approval: the worker never runs git on an untrusted repository; it downloads the commit's tarball and passes it into the sandbox unopened. **Before PR 3e starts, the final sandbox section goes back to a human for review.**
+Status: **approved** (2026-12-16), with decisions 1–6 as recommended, and these changes made by the approver the same day: the worker passes the source in as an unopened tarball and never runs git on it; the gateway holds an Anthropic API key, not a subscription token; nothing from the reviewed repository's Claude Code configuration is loaded; the unpacked files are checked against GitHub's file list. **Before PR 3e starts, the final sandbox section goes back to a human for review.**
 
-The spike ran on 2026-12-16 (results below). **Item 1 is open: the subscription terms don't clearly allow the gateway design, so PR 3a is on hold until a human decides.**
+The spike ran on 2026-12-16 (results below).
 
 ## Goal
 
@@ -33,26 +33,26 @@ API ──BullMQ──► worker ──fixed API──► broker ──► one g
 | API       | Database access, GitHub App private key, webhook secret                                  |
 | Worker    | Restricted Redis login, API and broker credentials, the job's GitHub token (briefly)     |
 | Broker    | Container engine access, its own credential                                              |
-| Gateway   | Claude OAuth token                                                                       |
+| Gateway   | Anthropic API key                                                                        |
 | Sandbox   | Only a per-job gateway credential that expires with the job; useless outside its network |
 
-The OAuth token is not given to the `claude` process (BUILD_PROMPT 5.3 was amended to match). The target repository's hooks run under `claude -p`, so they are untrusted code next to that process, and a malicious repository could steal a token kept there.
+The API key never reaches the worker, the broker or the sandbox. `CLAUDE_CODE_OAUTH_TOKEN` stays as it is in this repository's CI and is not used by the app.
 
 The worker's Redis user is limited to the BullMQ keys, because Redis also holds the login rate limits.
 
 ### Network allowlist
 
 - The sandbox reaches only the model gateway: no GitHub, no package registries, no general DNS.
-- The gateway forwards only `POST /v1/messages` and its token-counting endpoint to `api.anthropic.com`, and replaces the per-job credential with the OAuth token.
+- The gateway forwards only `POST /v1/messages` and its token-counting endpoint to `api.anthropic.com`, and replaces the per-job credential (sent as `x-api-key`) with the API key.
 - The gateway rejects request bodies that use server-side web tools, remote MCP servers or URL-sourced content: each is a way out to the internet through Anthropic's servers.
-- The gateway enforces request, token and spend caps per job. A repository hook can call it directly and bypass the CLI's own limits, and the spike showed that `--max-turns` doesn't count a subagent's turns.
+- The gateway enforces request, token and spend caps per job. The CLI's own limits aren't enough: anything that runs in the sandbox could call the gateway directly, and the spike showed that `--max-turns` doesn't count a subagent's turns.
 - The worker reaches only `api.github.com`, `codeload.github.com`, the API, Redis and the broker. GitHub's tarball endpoint answers with a redirect to `codeload.github.com` (checked 2026-12-16), so that host is needed; the sandbox reaches neither.
 
 ### Per-job GitHub token
 
 - Minted by the API for one repository id with `contents: read`, after checking the installation's permissions again. Issued once per job lease.
 - The worker asks for it at job start over the internal API. It never goes into Redis, logs, command arguments, URLs or the sandbox.
-- Used only to download the source, then revoked in a `finally`.
+- Used only to read the commit's file list and download the source, then revoked in a `finally`.
 
 ### Getting the source into the sandbox
 
@@ -76,7 +76,23 @@ _(Changed at approval.)_ Nothing outside the sandbox parses repository content: 
 | Files and links | 50,000 |
 | Path length     | 1,024  |
 
-The work directory's own size limit is the backstop. There is no `.git` directory in the sandbox, so repository hooks that call git will fail there.
+The work directory's own size limit is the backstop. There is no `.git` directory in the sandbox.
+
+4. **Check for missing files (inside the sandbox, before `claude` starts).** _(Approved 2026-12-16.)_ `.gitattributes` with `export-ignore` makes GitHub leave files out of the tarball, which would hide them from the review.
+   - The worker reads the commit's full file list from GitHub's Git Trees API (`recursive=1`, same commit SHA, validated with zod) and passes it in with the tarball.
+   - Every file and link on that list must exist after unpacking, compared by exact path. **If any is missing, the job fails** and names the first few paths.
+   - If GitHub marks the list as truncated, the job fails too: the check can't be done.
+   - Submodules are on the list as commits, not files. They aren't in a tarball, so they are reported as not reviewed instead of failing the job.
+
+### Only our configuration
+
+_(Added 2026-12-16: in the spike, the reviewed repository's hook ran.)_ The reviewed repository is data. Its Claude Code settings, hooks, `CLAUDE.md`, skills, agents and MCP servers are never loaded; the agent may still read those files as content to review.
+
+- `claude` starts in an empty directory outside the repository, which is added with `--add-dir`.
+- `--restricted` and an empty `--setting-sources` ignore user, project and local settings, and with them the repository's hooks. `--strict-mcp-config` ignores `.mcp.json`, and `--disable-slash-commands` turns skills off.
+- Our reviewer agent and instructions come from the sandbox image, through `--agents` and `--append-system-prompt-file`.
+- **Isolation test (3e):** a fixture repository with hooks in `settings.json` and `settings.local.json` that write a marker file, plus marked `CLAUDE.md` files (root and nested), a skill, an agent and an MCP server. After a run, no marker file exists and no marker text from those loaders reached the fake API. A control run without our flags must show the markers, or the test proves nothing.
+- Tried on 2026-12-16 with 2.1.348: with these flags no hook ran, and no repository agent or skill reached the API; without them they did. `CLAUDE.md` didn't load even in the control, so the 3e test still has to find a control that loads it.
 
 ### How `claude -p` runs
 
@@ -86,31 +102,33 @@ The work directory's own size limit is the backstop. There is no `.git` director
 claude -p <prompt> --output-format stream-json --verbose
   --max-turns <n> --max-budget-usd <n>
   --tools <read-only list> --allowedTools <same list>
-  --permission-mode dontAsk --setting-sources project
-  --strict-mcp-config --no-session-persistence
+  --permission-mode dontAsk --restricted --setting-sources ""
+  --strict-mcp-config --disable-slash-commands
+  --agents <ours> --append-system-prompt-file <ours>
+  --add-dir <repo> --no-session-persistence
 ```
 
-- Environment: `ANTHROPIC_BASE_URL` (the gateway), the per-job credential and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
+- Environment: `ANTHROPIC_BASE_URL` (the gateway), the per-job credential in `ANTHROPIC_API_KEY` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
 - Tools for `security_review`: Read, Grep, Glob and the subagent tool. No Bash, Edit, Write or web tools.
 - Never `--dangerously-skip-permissions` or `bypassPermissions`; a test fails if either ever appears. Repository settings that ask for bypass mode had no effect in the spike, with or without an explicit `--permission-mode`; the image also disables it in managed settings as a second barrier.
-- The target repository's permissions and hooks load (`--setting-sources project`); nothing comes from a user's settings. The docs say `claude -p` runs project hooks, but ignores project **allow** rules in a folder nobody has trusted.
+- `--bare` was considered and rejected: it skips hooks, but it also removes Grep, Glob and the subagent tool.
 - Every stream line is untrusted and validated with zod. The final result must contain one JSON block matching the findings schema; otherwise the job fails and keeps the raw text.
-- **Limitation:** `.claude/agents/security-reviewer.md` expects Bash for `git diff` and the scanners. This version reviews a whole commit by reading files only.
+- **Limitation:** our `security-reviewer` agent expects Bash for `git diff` and the scanners. The copy in the image is adapted: this version reviews a whole commit by reading files only.
 
 ## Spike results (2026-12-16)
 
-Throwaway code and containers, all removed. Claude Code 2.1.348, gVisor `release-20261207.4` inside a nested Docker 29, a fake Anthropic API and a dummy token. The fixture repository was hostile: its settings asked for `bypassPermissions`, allowed all Bash and added a hook. Nothing was sent to Anthropic.
+Throwaway code and containers, all removed. Claude Code 2.1.348, gVisor `release-20261207.4` inside a nested Docker 29, a fake Anthropic API and a dummy token. The fixture repository was hostile: its settings asked for `bypassPermissions`, allowed all Bash and added a hook. Nothing was sent to Anthropic. These runs used the first design (a subscription token, and the repository's project settings loaded).
 
 | #   | Question                                 | Result                                                                                                                                                                                                           |
 | --- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1a  | Does the CLI work through the gateway?   | **Partly tested.** With a placeholder in `CLAUDE_CODE_OAUTH_TOKEN`, the CLI sends it as `Authorization: Bearer`, with the OAuth `anthropic-beta` value, so the gateway can swap it. Not tried with a real token. |
-| 1b  | Do the subscription terms allow it?      | **Open.** See below.                                                                                                                                                                                             |
+| 1b  | Do the subscription terms allow it?      | **No** (decided 2026-12-16). See below.                                                                                                                                                                          |
 | 2   | Does `--tools` limit subagents?          | **Yes.** `security-reviewer` asks for Bash, wasn't offered it, and a forced call was refused.                                                                                                                    |
 | 3   | Are all flags accepted?                  | **Yes.** `--max-turns` and `--max-budget-usd` both stop a run, but `--max-turns` ignores subagent turns, and the budget is checked only after a call (a $0.001 cap ended at $0.0025).                            |
 | 4   | Does gVisor work with the job's network? | **Yes, with two changes** (above): an isolated gateway mode and a fixed host entry. The internet, GitHub, other jobs and the host were then unreachable; memory and process limits held.                         |
 | 5   | Can the repository turn on bypass mode?  | **No.** Its allow rules were ignored too. Its hook did run.                                                                                                                                                      |
 
-**Item 1b.** Anthropic's [legal page](https://code.claude.com/docs/en/legal-and-compliance) says developers "may not collect, store, or intermediate Claude.ai credentials or session tokens", and that third-party developers may not route requests through plan credentials on behalf of their users. The [authentication page](https://code.claude.com/docs/en/authentication) does offer `claude setup-token` for "CI pipelines and scripts". Neither says whether an internal team tool is covered, whether one token may serve several people's jobs, or whether a gateway may hold it. An API key held by the gateway avoids the question and keeps the same design.
+**Item 1b.** The approver read Anthropic's [legal page](https://code.claude.com/docs/en/legal-and-compliance) and decided that service use needs an API key, and that a gateway holding a Claude.ai token counts as intermediating it. The gateway therefore uses an API key. With `ANTHROPIC_API_KEY` set, the CLI sends it as `x-api-key`, so the gateway can swap it. Still to be tried with a real key, in the 3e smoke test.
 
 ## Acceptance criteria
 
@@ -121,19 +139,21 @@ Throwaway code and containers, all removed. Claude Code 2.1.348, gVisor `release
 5. Invalid agent output gives a failed job with the raw text: no findings, no repair.
 6. SSE needs a session and access to the run, resumes from `Last-Event-ID`, and closes soon after the session is revoked.
 7. A hostile tarball (absolute path, `..`, a link pointing outside, over a limit) fails the job and writes nothing outside the work directory.
-8. Tests show the sandbox holds no GitHub, Claude, database or Redis secret, and reaches only the gateway.
-9. A crashed worker or a lost enqueue never runs a job twice or leaves it running forever.
+8. Tests show the sandbox holds no GitHub, Anthropic, database or Redis secret, and reaches only the gateway.
+9. A repository whose hook writes a marker file is reviewed, and the marker doesn't appear.
+10. A repository that hides a file with `export-ignore` fails the job.
+11. A crashed worker or a lost enqueue never runs a job twice or leaves it running forever.
 
 ## Decisions (approved 2026-12-16)
 
-| #   | Decision                             | Choice                                                                                                                                                        |
-| --- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | Sandbox host                         | A separate small VM for the broker and gateway. Sharing the VPS is cheaper, but a sandbox escape or broker compromise could then reach MySQL and the App key. |
-| 2   | OAuth token held by the gateway only | Yes. Amend BUILD_PROMPT (agent runner section and 5.3) and CLAUDE.md to match.                                                                                |
-| 3   | Split                                | Five PRs, 3a to 3e.                                                                                                                                           |
-| 4   | Schema                               | Five new tables and one nullable column, additive only (below).                                                                                               |
-| 5   | Dependencies                         | `bullmq` (api and worker) and `zod` (worker). Both are in the spec; exact versions are confirmed when they are added.                                         |
-| 6   | `POST /users` and `Idempotency-Key`  | Leave it out for now: hashing its body would store a fast, crackable hash of the password.                                                                    |
+| #   | Decision                            | Choice                                                                                                                                                        |
+| --- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Sandbox host                        | A separate small VM for the broker and gateway. Sharing the VPS is cheaper, but a sandbox escape or broker compromise could then reach MySQL and the App key. |
+| 2   | Model credential                    | An Anthropic API key, held only by the gateway. (First approved as the OAuth token; changed after the spike.)                                                 |
+| 3   | Split                               | Five PRs, 3a to 3e.                                                                                                                                           |
+| 4   | Schema                              | Five new tables and one nullable column, additive only (below).                                                                                               |
+| 5   | Dependencies                        | `bullmq` (api and worker) and `zod` (worker). Both are in the spec; exact versions are confirmed when they are added.                                         |
+| 6   | `POST /users` and `Idempotency-Key` | Leave it out for now: hashing its body would store a fast, crackable hash of the password.                                                                    |
 
 ## Idempotency-Key
 
@@ -192,7 +212,7 @@ The first endpoint that uses it arrives in 3b; until then a test-only controller
 ### PR 3c: worker
 
 1. Environment config, API client, queue consumer.
-2. Tarball download (redirect rule, limits) and token revocation.
+2. File list and tarball download (redirect rule, limits) and token revocation.
 3. `AgentRunner`, stream parser and result parser; the replay runner lives under `test/` only.
 4. Limits and failure paths; the end-to-end test.
 
@@ -207,9 +227,9 @@ The first endpoint that uses it arrives in 3b; until then a test-only controller
 
 1. Model gateway.
 2. Broker. It spawns the `docker` CLI with an argument array, so no extra package.
-3. Tarball extractor, with hostile-archive tests. Sandbox and worker Dockerfiles (pinned CLI version; bash and jq for the repository's hooks).
+3. Tarball extractor and missing-file check, with hostile-archive and `export-ignore` tests. Our agent kit for the image. Sandbox and worker Dockerfiles (pinned CLI version).
 4. `ClaudeCliRunner` and the argument builder.
-5. Isolation tests, orphan cleanup, docs and a human-run smoke test.
+5. Isolation tests (including the marker-file repository), orphan cleanup, docs and a human-run smoke test.
 
 Real jobs stay off until 3e is merged and the infrastructure is approved.
 
@@ -218,7 +238,7 @@ Real jobs stay off until 3e is merged and the infrastructure is approved.
 - `deploy/docker-compose.yml`: split the shared `.env` (rated HIGH in `docs/follow-ups.md`), set `NODE_ENV=production`, add the new services and networks, restrict the Redis user.
 - The sandbox host with `runsc` installed, and the new images in `deploy.yml`.
 - Re-run the app user's grants after each migration.
-- `.env.example`: the new worker, broker and gateway variables, and `TOKEN_ENCRYPTION_KEY` (below).
+- `.env.example`: `ANTHROPIC_API_KEY` (gateway only) in place of `CLAUDE_CODE_OAUTH_TOKEN`, the new worker, broker and gateway variables, and `TOKEN_ENCRYPTION_KEY` (below).
 
 ### `TOKEN_ENCRYPTION_KEY`
 
@@ -231,9 +251,11 @@ TOKEN_ENCRYPTION_KEY=
 
 ## Risks
 
-- A malicious repository can still hide or fake its own findings.
+- A malicious repository can still influence its own review: the model reads its files, and text in them can try to mislead it.
+- The flags that ignore the repository's configuration belong to the pinned CLI version. Re-run the isolation test on every CLI upgrade.
+- API usage is billed per token, so the gateway's caps are also the budget control until Phase 7.
 - The broker has root-equivalent power on its host, which is why it runs on a separate VM (decision 1).
-- **GitHub's tarball can leave files out.** It honours `.gitattributes`: `export-ignore` drops files and `export-subst` rewrites some. A repository can hide a file from the review this way. Accepted in exchange for never running git on untrusted content. Proposed check, **not approved yet**, to decide before 3c: the worker reads the commit's file list from GitHub's Git Trees API and the job reports any file that is missing from the tarball or differs.
+- **GitHub's tarball can leave out or change files.** `export-ignore` drops files: the missing-file check fails the job. `export-subst` rewrites placeholders inside files: the check compares paths, not content, so that stays a small accepted risk.
 - The tarball is hostile input. It is opened only inside the sandbox, so a bug in the extractor or the decompressor is contained there, next to no real secret.
 - The worker still handles the raw bytes and follows one redirect. The fixed host list, the size limit and dropping the `Authorization` header cover that.
 - The worker, broker and gateway add credentials to create, store and rotate.
