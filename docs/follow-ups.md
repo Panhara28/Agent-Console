@@ -128,8 +128,8 @@ Later:
 
 A human changes these in the env example file (the agent can't edit it):
 
-- [ ] Before 3e: replace the `CLAUDE_CODE_OAUTH_TOKEN` line with an empty `ANTHROPIC_API_KEY=` and a comment: model gateway only; never the api, worker, web app or sandbox. The CI secret `CLAUDE_CODE_OAUTH_TOKEN` in GitHub stays as it is for now.
-- [ ] `TOKEN_ENCRYPTION_KEY`: use an empty value. The placeholder isn't a valid key (`docs/plans/phase-3.md`).
+- [x] Before 3e: replace the `CLAUDE_CODE_OAUTH_TOKEN` line with an empty `ANTHROPIC_API_KEY=` and a comment: model gateway only; never the api, worker, web app or sandbox. The CI secret `CLAUDE_CODE_OAUTH_TOKEN` in GitHub stays as it is for now.
+- [x] `TOKEN_ENCRYPTION_KEY`: use an empty value. The placeholder isn't a valid key (`docs/plans/phase-3.md`).
 
 - [x] **`Idempotency-Key` support** (PR 3a): the table, the service and the header, as designed in `docs/plans/phase-3.md`. The first endpoint that requires it is the security review start in 3b.
 - [x] **Agent files corrected** (approved 2026-12-16): `.claude/agents/developer.md` and `.claude/agents/security-reviewer.md` now say the sandbox gets only a per-job gateway credential.
