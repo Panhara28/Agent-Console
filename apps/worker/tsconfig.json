@@ -5,8 +5,7 @@
     "moduleResolution": "nodenext",
     "verbatimModuleSyntax": true,
     "types": ["node", "jest"],
-    "rootDir": "src",
     "outDir": "dist"
   },
-  "include": ["src"]
+  "include": ["src", "test"]
 }

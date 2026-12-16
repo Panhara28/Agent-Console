@@ -11,6 +11,9 @@
     "test": "NODE_OPTIONS=--experimental-vm-modules jest"
   },
   "dependencies": {
-    "@agent-console/shared": "workspace:*"
+    "@agent-console/shared": "workspace:*",
+    "bullmq": "6.7.13",
+    "ioredis": "6.1.1",
+    "zod": "4.6.7"
   }
 }
