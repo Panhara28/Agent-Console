@@ -2,7 +2,7 @@
 
 Status: **approved** (2026-12-16), with decisions 1–6 as recommended and one change made at approval: the worker never runs git on an untrusted repository; it downloads the commit's tarball and passes it into the sandbox unopened. **Before PR 3e starts, the final sandbox section goes back to a human for review.**
 
-Items marked **[spike]** are assumptions about the Claude CLI, gVisor or Docker that haven't been tested yet.
+The spike ran on 2026-12-16 (results below). **Item 1 is open: the subscription terms don't clearly allow the gateway design, so PR 3a is on hold until a human decides.**
 
 ## Goal
 
@@ -22,7 +22,8 @@ API ──BullMQ──► worker ──fixed API──► broker ──► one g
 - Runs under gVisor (`runsc`) as a non-root user, with a read-only root filesystem and a temporary work directory. Production refuses any other runtime.
 - All capabilities dropped, `no-new-privileges`, and limits on CPU, memory, process count and time.
 - Always destroyed after the job, whatever the outcome. A cleanup task removes orphans after a crash.
-- One network per job, so jobs can't reach each other. Docker internal networks may still reach services on the host: test and block this **[spike]**.
+- One network per job, so jobs can't reach each other. `--internal` alone isn't enough: the spike reached a service on the host through the bridge's gateway address. Create each network with `com.docker.network.bridge.gateway_mode_ipv4=isolated` as well, which gives the bridge no host address, and test it in 3e.
+- The gateway is given to the container as a fixed host entry (`--add-host`), because Docker's built-in DNS doesn't work under gVisor.
 - The worker never gets the Docker socket. Only the **broker**, a small separate process, can start containers. Image, mounts, network, limits and CLI arguments are fixed in its code; the worker can only create a job, read its stream and kill it.
 
 ### No production secrets
@@ -44,7 +45,7 @@ The worker's Redis user is limited to the BullMQ keys, because Redis also holds 
 - The sandbox reaches only the model gateway: no GitHub, no package registries, no general DNS.
 - The gateway forwards only `POST /v1/messages` and its token-counting endpoint to `api.anthropic.com`, and replaces the per-job credential with the OAuth token.
 - The gateway rejects request bodies that use server-side web tools, remote MCP servers or URL-sourced content: each is a way out to the internet through Anthropic's servers.
-- The gateway enforces request, token and spend caps per job. A repository hook can call it directly and bypass the CLI's own limits.
+- The gateway enforces request, token and spend caps per job. A repository hook can call it directly and bypass the CLI's own limits, and the spike showed that `--max-turns` doesn't count a subagent's turns.
 - The worker reaches only `api.github.com`, `codeload.github.com`, the API, Redis and the broker. GitHub's tarball endpoint answers with a redirect to `codeload.github.com` (checked 2026-12-16), so that host is needed; the sandbox reaches neither.
 
 ### Per-job GitHub token
@@ -91,21 +92,25 @@ claude -p <prompt> --output-format stream-json --verbose
 
 - Environment: `ANTHROPIC_BASE_URL` (the gateway), the per-job credential and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`.
 - Tools for `security_review`: Read, Grep, Glob and the subagent tool. No Bash, Edit, Write or web tools.
-- Never `--dangerously-skip-permissions` or `bypassPermissions`; a test fails if either ever appears. Repository settings could ask for bypass mode, so the image also disables it in managed settings **[spike]**.
+- Never `--dangerously-skip-permissions` or `bypassPermissions`; a test fails if either ever appears. Repository settings that ask for bypass mode had no effect in the spike, with or without an explicit `--permission-mode`; the image also disables it in managed settings as a second barrier.
 - The target repository's permissions and hooks load (`--setting-sources project`); nothing comes from a user's settings. The docs say `claude -p` runs project hooks, but ignores project **allow** rules in a folder nobody has trusted.
 - Every stream line is untrusted and validated with zod. The final result must contain one JSON block matching the findings schema; otherwise the job fails and keeps the raw text.
 - **Limitation:** `.claude/agents/security-reviewer.md` expects Bash for `git diff` and the scanners. This version reviews a whole commit by reading files only.
 
-## Spike (before 3a)
+## Spike results (2026-12-16)
 
-Throwaway code and containers, not merged:
+Throwaway code and containers, all removed. Claude Code 2.1.348, gVisor `release-20261207.4` inside a nested Docker 29, a fake Anthropic API and a dummy token. The fixture repository was hostile: its settings asked for `bypassPermissions`, allowed all Bash and added a hook. Nothing was sent to Anthropic.
 
-1. The OAuth token works through the gateway, and the subscription terms allow this use. The docs don't cover `CLAUDE_CODE_OAUTH_TOKEN` with `ANTHROPIC_BASE_URL`.
-2. `--tools` also limits subagents (not documented).
-3. The pinned CLI accepts every flag above. `--max-turns` is documented, but a search of the 2.1.348 `--help` output didn't find it.
-4. gVisor works with the per-job network, and repository settings can't turn on bypass mode.
+| #   | Question                                 | Result                                                                                                                                                                                                           |
+| --- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1a  | Does the CLI work through the gateway?   | **Partly tested.** With a placeholder in `CLAUDE_CODE_OAUTH_TOKEN`, the CLI sends it as `Authorization: Bearer`, with the OAuth `anthropic-beta` value, so the gateway can swap it. Not tried with a real token. |
+| 1b  | Do the subscription terms allow it?      | **Open.** See below.                                                                                                                                                                                             |
+| 2   | Does `--tools` limit subagents?          | **Yes.** `security-reviewer` asks for Bash, wasn't offered it, and a forced call was refused.                                                                                                                    |
+| 3   | Are all flags accepted?                  | **Yes.** `--max-turns` and `--max-budget-usd` both stop a run, but `--max-turns` ignores subagent turns, and the budget is checked only after a call (a $0.001 cap ended at $0.0025).                            |
+| 4   | Does gVisor work with the job's network? | **Yes, with two changes** (above): an isolated gateway mode and a fixed host entry. The internet, GitHub, other jobs and the host were then unreachable; memory and process limits held.                         |
+| 5   | Can the repository turn on bypass mode?  | **No.** Its allow rules were ignored too. Its hook did run.                                                                                                                                                      |
 
-If the spike fails, stop and ask. The OAuth token is never put in the sandbox.
+**Item 1b.** Anthropic's [legal page](https://code.claude.com/docs/en/legal-and-compliance) says developers "may not collect, store, or intermediate Claude.ai credentials or session tokens", and that third-party developers may not route requests through plan credentials on behalf of their users. The [authentication page](https://code.claude.com/docs/en/authentication) does offer `claude setup-token` for "CI pipelines and scripts". Neither says whether an internal team tool is covered, whether one token may serve several people's jobs, or whether a gateway may hold it. An API key held by the gateway avoids the question and keeps the same design.
 
 ## Acceptance criteria
 
