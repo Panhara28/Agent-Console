@@ -23,7 +23,7 @@ export interface RunStreamOptions {
   checkMs: number;
   /** A comment is sent after this long without a message, so proxies keep the connection. */
   heartbeatMs: number;
-  /** A client that doesn't take what was sent for this long is cut off. */
+  /** A client that doesn't take what was sent for this long is cut off, also at the end. */
   stalledMs: number;
   maxPerUser: number;
   maxTotal: number;
@@ -40,6 +40,8 @@ export const DEFAULT_RUN_STREAM_OPTIONS: RunStreamOptions = {
 
 /** Events read and sent at a time: what one slow client can keep in memory. */
 export const STREAM_BATCH = 50;
+/** At a shutdown, the time a client has to take what was already sent. */
+const SHUTDOWN_FLUSH_MS = 1_000;
 /** How long a browser waits before it connects again. */
 const RETRY_MS = 3_000;
 
@@ -59,8 +61,9 @@ export interface RunStreamRequest {
  * makes the next read come sooner.
  *
  * Every read is preceded by the same session lookup as a request. So a revoked session, a disabled
- * user, or an access token that expired or was replaced ends the stream within `checkMs`, and
- * nothing is read for it any more. A client that is still signed in connects again and resumes.
+ * user, or an access token that expired or was replaced ends the stream within `checkMs` (a client
+ * that reads slowly can add `stalledMs`), and nothing is read for it any more. A client that is
+ * still signed in connects again and resumes.
  */
 @Injectable()
 export class RunStreamService implements OnModuleDestroy {
@@ -83,7 +86,10 @@ export class RunStreamService implements OnModuleDestroy {
     await Promise.all(this.open);
   }
 
-  /** Resolves when the stream has ended. Rejects only before anything was sent. */
+  /**
+   * Resolves when the stream has ended and the client has everything, or was cut off: until then
+   * it keeps its place. Rejects only before anything was sent.
+   */
   async stream(request: RunStreamRequest, res: ServerResponse): Promise<void> {
     const release = this.reserve(request.userId);
     let done: () => void = () => undefined;
@@ -127,11 +133,22 @@ export class RunStreamService implements OnModuleDestroy {
 
   private async send(request: RunStreamRequest, res: ServerResponse): Promise<void> {
     const gone = new AbortController();
-    res.once("close", () => gone.abort());
+    const leave = () => gone.abort();
+    // A response that waits behind another one on the same connection gets no "close" itself.
+    const { socket } = res.req;
+    res.once("close", leave);
+    socket.once("close", leave);
     // A connection that breaks while we write. "close" follows.
     res.on("error", () => undefined);
     // The client may have left before we listened.
-    if (res.destroyed) return;
+    if (res.destroyed || socket.destroyed) {
+      socket.off("close", leave);
+      return;
+    }
+    const cutOff = () => {
+      res.destroy();
+      gone.abort();
+    };
     const stop = AbortSignal.any([gone.signal, this.shutdown.signal]);
     const wake = new Wake(stop);
     const unsubscribe = this.changes.subscribe(request.runId, () => wake.now());
@@ -144,7 +161,8 @@ export class RunStreamService implements OnModuleDestroy {
         // The connection isn't used again, so a shutdown never waits for it.
         Connection: "close",
       });
-      if (!request.headersOnly) await this.loop(request, new Sink(res, stop, this.options), wake);
+      if (!request.headersOnly)
+        await this.loop(request, new Sink(res, stop, cutOff, this.options), wake);
     } catch (err) {
       // The status is sent already. The class name only: database errors can quote values.
       const name = err instanceof Error ? err.name : "unknown";
@@ -152,8 +170,31 @@ export class RunStreamService implements OnModuleDestroy {
     } finally {
       unsubscribe();
       wake.close();
-      res.end();
+      await this.finish(res, gone.signal, cutOff);
+      socket.off("close", leave);
     }
+  }
+
+  /** Ends the response, and waits until the client has taken it. One that doesn't is cut off. */
+  private async finish(res: ServerResponse, gone: AbortSignal, cutOff: () => void): Promise<void> {
+    if (gone.aborted) return;
+    await new Promise<void>((resolve) => {
+      let timer = setTimeout(cutOff, this.options.stalledMs);
+      const hurry = () => {
+        clearTimeout(timer);
+        timer = setTimeout(cutOff, SHUTDOWN_FLUSH_MS);
+      };
+      const finish = () => {
+        clearTimeout(timer);
+        gone.removeEventListener("abort", finish);
+        this.shutdown.signal.removeEventListener("abort", hurry);
+        resolve();
+      };
+      gone.addEventListener("abort", finish, { once: true });
+      if (this.shutdown.signal.aborted) hurry();
+      else this.shutdown.signal.addEventListener("abort", hurry, { once: true });
+      res.end(finish);
+    });
   }
 
   private async loop(request: RunStreamRequest, sink: Sink, wake: Wake): Promise<void> {
@@ -162,6 +203,7 @@ export class RunStreamService implements OnModuleDestroy {
     await sink.write(`retry: ${RETRY_MS}\n\n`);
     while (!wake.stopped) {
       wake.reset();
+      const checkedAt = Date.now();
       const auth = await this.sessions.resolve(request.accessToken);
       // As AccessGuard: a user who has to change the password sees nothing else.
       if (!auth || auth.mustChangePassword) return;
@@ -182,6 +224,7 @@ export class RunStreamService implements OnModuleDestroy {
         take: STREAM_BATCH,
         select: { id: true, jobId: true, type: true, payload: true, createdAt: true },
       });
+      let complete = events.length < STREAM_BATCH;
       for (const { id, jobId, type, payload, createdAt } of events) {
         after = id;
         // What the worker reported, which isn't always how the run ended. `run` says that.
@@ -196,8 +239,13 @@ export class RunStreamService implements OnModuleDestroy {
             ...(type === "finding" ? { provisional: true } : {}),
           }),
         );
+        // A client that reads slowly: look at the session again before the rest.
+        if (Date.now() - checkedAt > this.options.checkMs) {
+          complete = false;
+          break;
+        }
       }
-      if (events.length === STREAM_BATCH) continue;
+      if (!complete) continue;
       if (ended) {
         await sink.message({ type: "run", run });
         return;
@@ -256,6 +304,7 @@ class Sink {
   constructor(
     private readonly res: ServerResponse,
     private readonly stop: AbortSignal,
+    private readonly cutOff: () => void,
     private readonly options: Pick<RunStreamOptions, "heartbeatMs" | "stalledMs">,
   ) {}
 
@@ -280,10 +329,8 @@ class Sink {
         this.stop.removeEventListener("abort", finish);
         resolve();
       };
-      const timer = setTimeout(() => {
-        this.res.destroy();
-        finish();
-      }, this.options.stalledMs);
+      // Aborts `stop`, which calls `finish`.
+      const timer = setTimeout(this.cutOff, this.options.stalledMs);
       this.res.once("drain", finish);
       this.stop.addEventListener("abort", finish, { once: true });
     });

@@ -255,6 +255,7 @@ Built as follows, where the plan left it open:
 - The end of a run is sent from the `Run` row, not from the worker's `job_finished` event: the API can end a job without one, and can turn a reported success into a failure.
 - Findings are marked `provisional` in the stream. Only `GET /runs/:id/findings` has results.
 - Limits: 10 streams per user and 500 per API process. A client that stops reading is cut off after 20 seconds.
+- The worker keeps the agent's final answer out of the log, because an answer that fails validation must not reach browsers. A text is logged only once a tool call follows it, or when the run ends without an answer.
 
 ### PR 3e: sandbox and real runner
 

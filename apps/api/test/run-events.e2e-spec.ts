@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { type AddressInfo, connect } from "node:net";
 import type { INestApplication } from "@nestjs/common";
 import type { RunStreamMessage } from "@agent-console/shared";
 import { hashToken } from "../src/common/tokens";
@@ -381,6 +382,41 @@ describe("GET /runs/:id/events (e2e)", () => {
         expect(head.status).toBe(200);
         await head.ended;
         expect((await open(run.id, { on: small })).status).toBe(200);
+      } finally {
+        await small.close();
+      }
+    });
+
+    it("frees every place of a connection that drops, also those of waiting requests", async () => {
+      const small = await listeningApp({ runStream: { checkMs: CHECK_MS, maxPerUser: 3 } });
+      try {
+        const { run } = await queuedJob(app, github);
+        const { port } = small.getHttpServer().address() as AddressInfo;
+        const socket = connect(port, "127.0.0.1");
+        // Three requests at once on one connection: the second and third answer has to wait.
+        const one = `GET /runs/${run.id}/events HTTP/1.1\r\nHost: x\r\nCookie: ${viewer.cookie}\r\n\r\n`;
+        socket.write(one.repeat(3));
+        let status = 200;
+        for (let i = 0; i < 100 && status !== 429; i += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          const probe = await open(run.id, { on: small });
+          status = probe.status;
+          probe.close();
+        }
+        expect(status).toBe(429);
+
+        socket.destroy();
+        const statuses = async () => {
+          const three = await Promise.all([1, 2, 3].map(() => open(run.id, { on: small })));
+          for (const stream of three) stream.close();
+          return three.map((stream) => stream.status);
+        };
+        let free: number[] = [];
+        for (let i = 0; i < 50 && free.join() !== "200,200,200"; i += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          free = await statuses();
+        }
+        expect(free).toEqual([200, 200, 200]);
       } finally {
         await small.close();
       }
