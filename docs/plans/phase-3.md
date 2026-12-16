@@ -1,6 +1,6 @@
 # Phase 3 plan: agent worker and security review
 
-Status: **approved** (2026-12-16), with decisions 1–6 as recommended, and these changes made by the approver the same day: the worker passes the source in as an unopened tarball and never runs git on it; the gateway holds an Anthropic API key, not a subscription token; nothing from the reviewed repository's Claude Code configuration is loaded; the unpacked files are checked against GitHub's file list. The sandbox section was reviewed and approved again when PR 3a merged, with three additions: file contents are checked too, the gateway limits models and `max_tokens`, and finding text is shown as plain text. **Before PR 3e starts, the final sandbox section goes back to a human for review.**
+Status: **approved** (2026-12-16), with decisions 1–6 as recommended, and these changes made by the approver the same day: the worker passes the source in as an unopened tarball and never runs git on it; the gateway holds an Anthropic API key, not a subscription token; nothing from the reviewed repository's Claude Code configuration is loaded; the unpacked files are checked against GitHub's file list. The sandbox section was reviewed and approved again when PR 3a merged, with three additions: file contents are checked too, the gateway limits models and `max_tokens`, and finding text is shown as plain text. The final sandbox section was reviewed again and approved before 3e (2026-12-16), with four edits, decisions 7–16 and three additions: a total daily cap, the under-reporting risk and the hostile-archive test list.
 
 The spike ran on 2026-12-16 (results below).
 
@@ -20,11 +20,13 @@ API ──BullMQ──► worker ──fixed API──► broker ──► one g
 ### One container per job
 
 - Runs under gVisor (`runsc`) as a non-root user, with a read-only root filesystem and a temporary work directory. Production refuses any other runtime.
-- All capabilities dropped, `no-new-privileges`, and limits on CPU, memory, process count and time.
+- All capabilities dropped, `no-new-privileges`, and limits on time, CPU (2), memory (4 GB), processes (256) and the work directory (1 GB). The numbers are estimates for a VM with 4 vCPUs and 8 GB; the smoke test checks them.
+- One job at a time overall. The broker enforces it, because only the broker can start containers. BullMQ's global concurrency is 1 as well, so further jobs wait in the queue. Raise both to 2 only after measuring memory.
 - Always destroyed after the job, whatever the outcome. A cleanup task removes orphans after a crash.
 - One network per job, so jobs can't reach each other. `--internal` alone isn't enough: the spike reached a service on the host through the bridge's gateway address. Create each network with `com.docker.network.bridge.gateway_mode_ipv4=isolated` as well, which gives the bridge no host address, and test it in 3e.
 - The gateway is given to the container as a fixed host entry (`--add-host`), because Docker's built-in DNS doesn't work under gVisor.
 - The worker never gets the Docker socket. Only the **broker**, a small separate process, can start containers. Image, mounts, network, limits and CLI arguments are fixed in its code; the worker can only create a job, read its stream and kill it.
+- The worker reaches the broker over HTTPS with a private CA and the broker's own credential. The sandbox VM's firewall admits only the VPS, and the gateway is reachable only from the sandboxes and the broker.
 
 ### No production secrets
 
@@ -44,9 +46,9 @@ The worker's Redis user is limited to the BullMQ keys, because Redis also holds 
 
 - The sandbox reaches only the model gateway: no GitHub, no package registries, no general DNS.
 - The gateway forwards only `POST /v1/messages` and its token-counting endpoint to `api.anthropic.com`, and replaces the per-job credential (sent as `x-api-key`) with the API key.
-- The gateway rejects request bodies that use server-side web tools, remote MCP servers or URL-sourced content: each is a way out to the internet through Anthropic's servers.
-- The gateway allows only an explicit list of models, from its own configuration, and refuses any other. It also refuses a request without `max_tokens` or with more than its cap. Both are checked on the parsed body, before anything is forwarded; the list and the cap are never taken from the sandbox.
-- The gateway enforces request, token and spend caps per job. The CLI's own limits aren't enough: anything that runs in the sandbox could call the gateway directly, and the spike showed that `--max-turns` doesn't count a subagent's turns.
+- The gateway forwards only what it knows. A request body may hold only listed fields, ordinary client tools, and content blocks with inline data; anything else is refused. That excludes server-side web tools, code execution, remote MCP servers, URL and file sources (each a way out through Anthropic's servers), `fallbacks` and the advisor tool (they name another model), `speed` (a higher price), and whatever is added to the API later. `anthropic-beta` values are on a list too.
+- The gateway allows only an explicit list of models, from its own configuration, and refuses any other. The list is `claude-opus-5-5`; `claude-haiku-5-5` is added only if the pinned CLI needs it. It also refuses a request without `max_tokens` or with more than its cap (32,000). Both are checked on the parsed body, before anything is forwarded; the list and the cap are never taken from the sandbox.
+- The gateway enforces request, token and spend caps per job. Before it forwards a request it reserves the most that request can cost (its input, plus `max_tokens` of output), and refuses the request if that doesn't fit in what is left. So the $5 cap is never passed, also with requests in parallel. The CLI's own limits aren't enough: anything that runs in the sandbox could call the gateway directly, and the spike showed that `--max-turns` doesn't count a subagent's turns.
 - The worker reaches only `api.github.com`, `codeload.github.com`, the API, Redis and the broker. GitHub's tarball endpoint answers with a redirect to `codeload.github.com` (checked 2026-12-16), so that host is needed; the sandbox reaches neither.
 
 ### Per-job GitHub token
@@ -60,12 +62,17 @@ The worker's Redis user is limited to the BullMQ keys, because Redis also holds 
 _(Changed at approval.)_ Nothing outside the sandbox parses repository content: no git, no unpacking.
 
 1. **Download (worker).** `GET /repos/{owner}/{repo}/tarball/{sha}` with the full 40-character commit SHA, never a branch name. Exactly one redirect is followed, only to `https://codeload.github.com`, and without the `Authorization` header. For a private repository that URL carries a temporary credential, so it is treated as a secret and never logged. Time limit and compressed-size limit, counted while streaming.
-2. **Hand over (worker to broker to container).** The bytes are streamed to the container's stdin unopened: not decompressed, listed or inspected.
+2. **Hand over (worker to broker to container).** The container's stdin gets GitHub's file list, preceded by its length, and then the tarball. The tarball's bytes are passed on unopened: not decompressed, listed or inspected.
 3. **Unpack (inside the sandbox, before `claude` starts).** A small extractor in the image, as the non-root user, into an empty work directory. It refuses:
    - absolute paths and any `..` path segment
    - symbolic and hard links whose target is outside the work directory, and any entry that would be written through a link
    - every entry type other than file, directory and link (devices, FIFOs, sockets)
    - anything over the limits, counted on real unpacked bytes, not on the sizes the headers claim
+   - two entries for the same path
+   - every header type or extension it doesn't fully understand, sparse files included
+   - an archive that is truncated, damaged, or followed by other data
+
+   It is our own code on Node's gzip, with no new dependency (decision 15).
 
    Any refusal fails the job with a clear reason. Entries are never skipped, because a skipped file would be missing from the review without anyone noticing. Set-user-id bits and ownership are dropped.
 
@@ -81,7 +88,7 @@ The work directory's own size limit is the backstop. There is no `.git` director
 
 4. **Check the files against GitHub's list (inside the sandbox, before `claude` starts).** _(Approved 2026-12-16.)_ `.gitattributes` can make GitHub leave files out of the tarball (`export-ignore`) or rewrite text in them (`export-subst`), which would hide code from the review or change it.
    - The worker reads the commit's full file list from GitHub's Git Trees API (`recursive=1`, same commit SHA, validated with zod) and passes it in with the tarball.
-   - Every file and link on that list must exist after unpacking, compared by exact path. **If any is missing, the job fails** and names the first few paths.
+   - Every file and link on that list must exist after unpacking, compared by exact path. **If any is missing, the job fails** and names the first few paths. A file or link that is _not_ on the list fails the job too.
    - The list also has each file's git blob hash. The same hash is computed for every unpacked file (for a link, over its target). **If any differs, the job fails** in the same way.
    - Git also changes honest files when it builds an archive: `eol=crlf` rewrites line endings and `ident` fills in `$Id$` (checked 2026-12-16). When a hash differs, exactly those two changes are undone and the file is hashed again. It passes only if that gives GitHub's hash, so nothing can hide behind them.
    - A Git LFS pointer file matches its hash, but the real content is elsewhere. Pointers are reported as not reviewed.
@@ -117,6 +124,7 @@ claude -p <prompt> --output-format stream-json --verbose
 - Never `--dangerously-skip-permissions` or `bypassPermissions`; a test fails if either ever appears. Repository settings that ask for bypass mode had no effect in the spike, with or without an explicit `--permission-mode`; the image also disables it in managed settings as a second barrier.
 - `--bare` was considered and rejected: it skips hooks, but it also removes Grep, Glob and the subagent tool.
 - Every stream line is untrusted and validated with zod. The final result must contain one JSON block matching the findings schema; otherwise the job fails and keeps the raw text.
+- The model can refuse a request for safety reasons (`stop_reason: "refusal"`), which a security review may trigger. The job then fails and its detail says so; a refusal is never an empty list of findings.
 - **Limitation:** our `security-reviewer` agent expects Bash for `git diff` and the scanners. The copy in the image is adapted: this version reviews a whole commit by reading files only.
 
 ## Spike results (2026-12-16)
@@ -158,6 +166,30 @@ Throwaway code and containers, all removed. Claude Code 2.1.348, gVisor `release
 | 4   | Schema                              | Five new tables and one nullable column, additive only (below).                                                                                               |
 | 5   | Dependencies                        | `bullmq` (api and worker) and `zod` (worker). Both are in the spec; exact versions are confirmed when they are added.                                         |
 | 6   | `POST /users` and `Idempotency-Key` | Leave it out for now: hashing its body would store a fast, crackable hash of the password.                                                                    |
+
+Approved before 3e (2026-12-16):
+
+| #   | Decision                | Choice                                                                                                                |
+| --- | ----------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| 7   | Jobs at once, overall   | One, enforced by the broker, with BullMQ's global concurrency at 1 as well.                                           |
+| 8   | Models and `max_tokens` | `claude-opus-5-5` only, at most 32,000 output tokens per request. `claude-haiku-5-5` only if the pinned CLI needs it. |
+| 9   | Subagent calls          | They count towards the 60 turns. Adjust the number after the smoke test.                                              |
+| 10  | Daily budgets           | $30 per repository and **$50 in total across all repositories**, both checked by the API (below).                     |
+| 11  | Recorded cost           | The gateway's count, passed on by the broker and the worker while the job runs.                                       |
+| 12  | Worker to broker        | HTTPS with a private CA and the broker's own credential; the firewall admits only the VPS.                            |
+| 13  | Sandbox limits          | 2 CPUs, 4 GB memory, 256 processes, 1 GB work directory.                                                              |
+| 14  | Retention               | Job events and raw results go 30 days after the job ends. Findings and the audit log stay.                            |
+| 15  | Unpacking               | Our own small extractor, with the hostile-archive tests listed under PR 3e-2.                                         |
+| 16  | Split of 3e             | A retention PR, then three PRs: gateway; broker, image and extractor; runner, isolation tests and docs.               |
+
+Honest repositories that fail the file check (listed under PR 3c) keep failing: a wrong failure is safer than an incomplete review.
+
+### Daily budgets
+
+- A day is a UTC day. A job counts on the day it ends, with its recorded cost. Every queued or running job counts in full ($5, its own cap), whatever day it was requested.
+- A review is refused when that sum plus $5 is over the repository's cap or the total cap. Both limits are in `job-policy.ts`.
+- The check and the new job are in one transaction, under a lock that all repositories share. Otherwise two requests for different repositories could both take the last $5 of the total.
+- A job that started and ended without a known cost counts as $5, so a crash can't make room.
 
 ## Idempotency-Key
 
@@ -241,7 +273,7 @@ Built as follows, where the plan left it open:
 - The worker counts subagents' calls as turns and stops the job past the limit. It can't stop at the cost limit by itself, because the CLI reports the cost only at the end. The CLI's own budget and the gateway (3e) do that.
 - `ioredis` became a direct dependency of the worker (approved 2026-12-16): BullMQ needs it to connect. It is the version the API already uses.
 - `FailureReason` has a new value, `user_disabled` (approved 2026-12-16): disabling a user cancels the reviews they have queued, and a start checks the user again. `user_role_lost` does the same for a user who loses the operator role (a separate PR after 3c).
-- The worker runs one job at a time (`concurrency: 1` in `apps/worker/src/jobs/job-consumer.ts`). That limit is per worker process: two worker containers would run two jobs. Whether a global limit is needed is a decision for 3e.
+- The worker runs one job at a time (`concurrency: 1` in `apps/worker/src/jobs/job-consumer.ts`). That limit is per worker process: two worker containers would run two jobs. PR 3e adds the overall limit (decision 7).
 - `main.ts` has no runner yet, so a deployed worker takes no jobs, even with a token.
 
 ### PR 3d: live events
@@ -259,25 +291,50 @@ Built as follows, where the plan left it open:
 
 ### PR 3e: sandbox and real runner
 
-**Gate:** show the final sandbox section to a human and wait for their review before starting.
+The human review of the sandbox section is done (2026-12-16). Four PRs, in this order.
 
-1. Model gateway, with tests for the model list and the `max_tokens` cap.
-2. Broker. It spawns the `docker` CLI with an argument array, so no extra package.
-3. Tarball extractor and file check (paths and blob hashes), with hostile-archive, `export-ignore`, `export-subst` and LFS pointer tests. Our agent kit for the image. Sandbox and worker Dockerfiles (pinned CLI version).
-4. `ClaudeCliRunner` and the argument builder.
-5. Isolation tests (including the marker-file repository), orphan cleanup, docs and a human-run smoke test.
+**Retention** (before the others)
 
-Real jobs stay off until 3e is merged and the infrastructure is approved.
+1. The sweeper deletes `JobEvent` rows and clears `Job.rawResult` 30 days after the job ended.
+
+**3e-1: model gateway**
+
+1. `apps/gateway`: per-job credentials, the field, model and beta lists, the `max_tokens` cap, and the caps per job with a reservation before each request. Tests for each, against a fake Anthropic API.
+
+**3e-2: broker, image and extractor**
+
+1. Broker (`apps/broker`). It spawns the `docker` CLI with an argument array, so no extra package. One job at a time, orphan cleanup.
+2. Tarball extractor and file check (paths and blob hashes), with `export-ignore`, `export-subst` and LFS pointer tests, and hostile archives:
+   - path traversal, including encoded and Unicode variants, and absolute paths
+   - chains of symbolic and hard links that point outside, and entries written through a link
+   - duplicate entries
+   - PAX and GNU long-name headers
+   - sparse files; device, FIFO and socket entries
+   - truncated archives, zip bombs, and headers that lie about sizes
+   - header types and extensions it doesn't know: refused
+3. Our agent kit for the image. Sandbox, broker, gateway and worker Dockerfiles (pinned CLI version).
+
+**3e-3: runner, isolation and budgets**
+
+1. `ClaudeCliRunner` and the argument builder.
+2. The cost from the gateway, and the daily budgets in the API.
+3. Isolation tests (including the marker-file repository), docs and a human-run smoke test.
+
+Real jobs stay off until the last of these PRs is merged and the infrastructure is approved.
 
 ## Requirements for Phase 4 (web)
 
 - **Finding text is untrusted model output**, and a reviewed repository can influence it. Render every field (title, description, exploit scenario, fix, file, category) and the live log as **plain text**: no markdown, no raw HTML, no `dangerouslySetInnerHTML`, and no automatic links. A URL in the text stays text.
 - Links in the UI are built only from our own data (repository, commit, pull request number), never from the model's text.
 
+- A run's live log is deleted 30 days after its job ends; its findings stay. Say so on the run page instead of showing an empty log.
+
 ## Human-owned changes before real jobs run
 
 - `deploy/docker-compose.yml`: split the shared `.env` (rated HIGH in `docs/follow-ups.md`), set `NODE_ENV=production`, add the new services and networks, restrict the Redis user.
-- The sandbox host with `runsc` installed, and the new images in `deploy.yml`.
+- The sandbox host (4 vCPUs, 8 GB) with `runsc` installed and a firewall that admits only the VPS, and the new images in `deploy.yml`.
+- The private CA and certificates for the broker, and the broker's credential.
+- An Anthropic API key in a workspace of its own, with a monthly spend limit in the Console.
 - Re-run the app user's grants after each migration.
 - `.env.example`: `ANTHROPIC_API_KEY` (gateway only) in place of `CLAUDE_CODE_OAUTH_TOKEN`, the new worker, broker and gateway variables, and `TOKEN_ENCRYPTION_KEY` (below).
 
@@ -294,7 +351,8 @@ TOKEN_ENCRYPTION_KEY=
 
 - A malicious repository can still influence its own review: the model reads its files, and text in them can try to mislead it.
 - The flags that ignore the repository's configuration belong to the pinned CLI version. Re-run the isolation test on every CLI upgrade.
-- API usage is billed per token, so the gateway's caps are also the budget control until Phase 7.
+- API usage is billed per token, so the gateway's cap per job and the API's daily budgets are the budget control.
+- **A compromised worker could under-report cost to the API**, because the gateway's count passes through it. The daily budgets would then let too much through. The gateway's cap per job and the Console's monthly limit don't depend on the worker, and are the backstops.
 - The broker has root-equivalent power on its host, which is why it runs on a separate VM (decision 1).
 - Submodules and Git LFS content are never reviewed. The run says so, but someone has to read it.
 - **GitHub's tarball can leave out or change files.** Comparing paths and blob hashes with GitHub's list fails the job in both cases (`export-ignore`, `export-subst`). The list comes from the same place as the tarball, so this catches a hostile repository, not a compromised GitHub.
@@ -305,4 +363,4 @@ TOKEN_ENCRYPTION_KEY=
 
 ## Out of scope
 
-The web UI; the explain, plan, fix and check jobs; reviews of a diff; GitHub write tokens; daily budgets; per-repository visibility; more than one API host; `AgentSdkRunner`.
+The web UI; the explain, plan, fix and check jobs; reviews of a diff; GitHub write tokens; per-repository visibility; more than one API host; `AgentSdkRunner`.
