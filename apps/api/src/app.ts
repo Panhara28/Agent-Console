@@ -1,6 +1,7 @@
 import type { INestApplication, Type } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
+import { IDEMPOTENCY_KEY_HEADER } from "@agent-console/shared";
 import cookieParser from "cookie-parser";
 import { AppModule } from "./app.module";
 import { bodyParserErrorHandler } from "./common/body-parser-errors";
@@ -35,7 +36,9 @@ export function configureApp(app: INestApplication, config: AppConfig): INestApp
     origin: config.WEB_ORIGIN,
     credentials: true,
     methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
-    allowedHeaders: ["Content-Type"],
+    allowedHeaders: ["Content-Type", IDEMPOTENCY_KEY_HEADER],
+    // Without this the web app can't read it on a 409 or 503.
+    exposedHeaders: ["Retry-After"],
     maxAge: 600,
   });
   app.enableShutdownHooks();

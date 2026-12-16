@@ -26,6 +26,9 @@ const VALIDATED_INPUTS = new Map<number, string>([
   [RouteParamtypes.QUERY, "@Query"],
   [RouteParamtypes.PARAM, "@Param"],
   [RouteParamtypes.RAW_BODY, "@RawBody"],
+  // @Headers() can't take a pipe, so every use is reported: read a header through a decorator that
+  // validates it, such as @RequiredIdempotencyKey().
+  [RouteParamtypes.HEADERS, "@Headers"],
 ]);
 
 interface RouteArgMetadata {
@@ -136,7 +139,8 @@ export function listRoutes(
  * - a state-changing method without @Audited(action)
  * - a class-level @Public() on a controller with state-changing routes (makes every future
  *   handler public; put @Public() on individual handlers instead)
- * - a body, query or route parameter that isn't validated by a ZodValidationPipe
+ * - a body, query or route parameter that isn't validated by a ZodValidationPipe, or any use of
+ *   @Headers(), which can't be
  * - @AllowPendingPasswordChange() on a controller class, or on a route that isn't plain
  *   @Authenticated() (the guard only consults it for handlers, and a @Public() or @Roles()
  *   route has no business opting in)

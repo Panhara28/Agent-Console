@@ -38,7 +38,9 @@ Only run read-only commands: `git diff`, `git log`, and the scanners listed belo
   - Any `--dangerously-skip-permissions` or `bypassPermissions`, a missing or overly broad `--allowedTools` list, or missing max-turns, cost or timeout limits
   - `claude -p` started through a shell (`exec`, `shell: true`, a command string) or with arguments built from repo, issue, PR or user text
   - Sandbox gaps: running as root, writable root filesystem, no CPU/memory/PID limits, no egress allowlist, the container reused across jobs
-  - Secrets reaching the sandbox other than `CLAUDE_CODE_OAUTH_TOKEN` and a per-job, single-repo GitHub installation token (for example `ANTHROPIC_API_KEY`, database, Redis or JWT secrets, or the whole parent `process.env`), or the OAuth token being logged, written to disk in the work directory, or passed to anything other than the `claude` process
+  - Any secret reaching the sandbox other than the per-job gateway credential: the real Anthropic API key, a GitHub token, `CLAUDE_CODE_OAUTH_TOKEN`, database, Redis or JWT secrets, or the whole parent `process.env`. The per-job credential travels in a variable named `ANTHROPIC_API_KEY`, so check where the value comes from, not the name
+  - The real Anthropic API key anywhere but the model gateway (including the worker), or logged, or written to disk
+  - The per-job, single-repo GitHub token used for anything but the worker reading the commit's file list and downloading the tarball, or not revoked afterwards, logged, or stored
   - Any code path that merges a PR, changes branch protection, or edits workflows or secrets through the GitHub API
 - **GitHub App and webhooks:** permissions beyond the documented least-privilege set, HMAC signatures checked without a timing-safe comparison, no replay protection (delivery id), no body-size limit
 - **Approvals:** approvals decided on the client or by the agent instead of a human checked on the server; missing separation of duties

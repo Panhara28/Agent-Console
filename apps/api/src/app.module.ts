@@ -9,6 +9,7 @@ import type { AppConfig } from "./config/env";
 import { GitHubModule } from "./github/github.module";
 import { HealthController } from "./health/health.controller";
 import { ReadyController } from "./health/ready.controller";
+import { IdempotencyModule } from "./idempotency/idempotency.module";
 import { PrismaModule } from "./prisma/prisma.module";
 import { RedisModule } from "./redis/redis.module";
 import { RepositoriesModule } from "./repositories/repositories.module";
@@ -25,6 +26,7 @@ export class AppModule {
         PrismaModule,
         RedisModule,
         AuditModule,
+        IdempotencyModule,
         AccessModule,
         AuthModule,
         UsersModule,
