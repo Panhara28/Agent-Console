@@ -31,6 +31,7 @@ import { GitHubAppClient, GitHubError, type SourceToken } from "../github/github
 import { PrismaService } from "../prisma/prisma.service";
 import { fingerprintFindings } from "./fingerprint";
 import { leaseEnd } from "./job-policy";
+import { RunChanges } from "./run-changes.service";
 
 type Tx = Prisma.TransactionClient;
 
@@ -110,6 +111,7 @@ export class JobsService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly github: GitHubAppClient,
+    private readonly changes: RunChanges,
   ) {}
 
   /** Moves a queued job to running and gives the caller its lease. Only one start can succeed. */
@@ -358,10 +360,10 @@ export class JobsService {
     // Outside the transaction, and safe there: a job never moves to another user or repository.
     const found = await this.prisma.job.findUnique({
       where: { id: jobId },
-      select: { run: { select: { repositoryId: true, startedById: true } } },
+      select: { runId: true, run: { select: { repositoryId: true, startedById: true } } },
     });
     if (!found) throw new NotFoundException("Job not found");
-    return retryOnWriteConflict(() =>
+    const result = await retryOnWriteConflict(() =>
       this.prisma.$transaction(async (tx) => {
         const refusal = lockRequester ? await this.refusalFor(tx, found.run.startedById) : null;
         await tx.$queryRaw`
@@ -374,6 +376,9 @@ export class JobsService {
         );
       }),
     );
+    // Every change of a job comes through here, so live streams hear about all of them.
+    this.changes.notify(found.runId);
+    return result;
   }
 
   /** Why this user's reviews may not start now, or null. Keeps the user as they are until commit. */

@@ -36,7 +36,8 @@ export function configureApp(app: INestApplication, config: AppConfig): INestApp
     origin: config.WEB_ORIGIN,
     credentials: true,
     methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
-    allowedHeaders: ["Content-Type", IDEMPOTENCY_KEY_HEADER],
+    // Last-Event-ID: for a client that resumes an event stream itself, with fetch.
+    allowedHeaders: ["Content-Type", IDEMPOTENCY_KEY_HEADER, "Last-Event-ID"],
     // Without this the web app can't read it on a 409 or 503.
     exposedHeaders: ["Retry-After"],
     maxAge: 600,
