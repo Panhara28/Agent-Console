@@ -46,6 +46,12 @@ export class FakeGitHub {
     return repository;
   }
 
+  /** The old name then answers 404, as GitHub really does for an App (smoke test, 2026-12-16). */
+  rename(repository: FakeRepository, name: string): FakeRepository {
+    this.repositories.delete(`${repository.owner}/${repository.name}`.toLowerCase());
+    return this.add({ ...repository, name });
+  }
+
   readonly fetch: Fetch = async (input, init) => {
     const { pathname } = new URL(String(input));
     const call = `${init?.method} ${pathname}`;

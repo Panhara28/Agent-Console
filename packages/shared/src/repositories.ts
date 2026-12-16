@@ -19,7 +19,7 @@ export const ConnectRepositoryRequestSchema = z
   .strict();
 export type ConnectRepositoryRequest = z.infer<typeof ConnectRepositoryRequestSchema>;
 
-/** `code` of the 404 when the GitHub App isn't installed on the repository (or it doesn't exist). */
+/** `code` of the 404 when the GitHub App isn't installed, or the repository was renamed or doesn't exist. */
 export const GITHUB_APP_NOT_INSTALLED = "github_app_not_installed";
 
 export const GitHubAppNotInstalledErrorSchema = z

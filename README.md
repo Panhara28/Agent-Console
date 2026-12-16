@@ -159,7 +159,7 @@ If the database is busy (a row lock held for more than 3 s, an expired transacti
 | `GET /repositories/:id/pull-requests` | any signed-in user | Highest number first, with `ciStatus` and `fromFork`. Query: `cursor` (a pull request number), `limit`, `state` (`open`, `closed` or `merged`).      |
 
 - **Settings:** `GITHUB_APP_ID`, `GITHUB_APP_SLUG` (the name in the App's `github.com/apps/` URL) and `GITHUB_APP_PRIVATE_KEY_BASE64` (the whole downloaded key file in base64, on one line). Set all three or none. Production requires them; elsewhere connecting answers 503 without them.
-- **Not installed:** 404 with `code: "github_app_not_installed"` and an `installUrl`. GitHub gives the same answer for a repository that doesn't exist.
+- **Not installed:** 404 with `code: "github_app_not_installed"` and an `installUrl`. GitHub gives the same answer for a repository that doesn't exist and for the old name of a renamed one.
 - **Wrong access:** 409 that lists what to change. The installation's permissions must be exactly those in BUILD_PROMPT.md section 5.4 (`apps/api/src/github/installation-rules.ts`), no more and no fewer. A suspended installation is also 409. This is checked when connecting, not afterwards.
 - **Disabled or reconnected by someone else meanwhile:** 409; try again.
 - **GitHub unreachable or refusing the App's key:** 502; the log has the status, never the credentials.

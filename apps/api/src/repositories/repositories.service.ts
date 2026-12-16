@@ -317,12 +317,13 @@ export class RepositoriesService {
     }
   }
 
-  /** GitHub gives the same answer for "not installed" and "no such repository", so do we. */
+  /** GitHub answers the same for "not installed", "no such repository" and an old name, so do we. */
   private notInstalled(): NotFoundException {
     const body: GitHubAppNotInstalledError = {
       statusCode: 404,
       error: "Not Found",
-      message: "The GitHub App isn't installed on this repository, or it doesn't exist",
+      message:
+        "The GitHub App isn't installed on this repository, or the repository was renamed, moved or doesn't exist",
       code: GITHUB_APP_NOT_INSTALLED,
       installUrl: this.github.installUrl,
     };

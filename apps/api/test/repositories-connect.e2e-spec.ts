@@ -129,7 +129,18 @@ describe("POST /repositories and /repositories/:id/disable (e2e)", () => {
     expect(await stored(repository)).toBeNull();
   });
 
-  it("refuses a renamed repository instead of following GitHub's redirect", async () => {
+  it("refuses the old name of a renamed repository and says it may have been renamed", async () => {
+    const repository = github.add();
+    const { id } = (await connect(repository).expect(200)).body as { id: string };
+    const renamed = github.rename(repository, `${repository.name}-renamed`);
+    const res = await connect(repository).expect(404);
+    expect(GitHubAppNotInstalledErrorSchema.parse(res.body).message).toContain("renamed, moved");
+    expect(await stored(repository)).toMatchObject({ id, name: repository.name });
+    const again = await connect(renamed).expect(200);
+    expect(again.body).toMatchObject({ id, name: renamed.name });
+  });
+
+  it("refuses a redirect instead of following it", async () => {
     const repository = github.add();
     github.intercept = () =>
       json(301, {}, { location: `https://api.github.com/repositories/${repository.id}` });
