@@ -8,7 +8,7 @@ The product spec is in `BUILD_PROMPT.md`. Detailed procedures live in `.claude/s
 - **Monorepo:** pnpm workspaces + Turborepo, all TypeScript
   - `apps/web`: Next.js (App Router), shadcn/ui, TanStack Query, React Flow. Hosted on Vercel.
   - `apps/api`: NestJS, Prisma, MySQL 8, BullMQ, Redis, SSE. Hosted on a VPS with Docker Compose.
-  - `apps/worker`: job runner that calls an `AgentRunner` interface. The first implementation spawns the Claude Code CLI (`claude -p`, subscription auth via `CLAUDE_CODE_OAUTH_TOKEN`); an Agent SDK + API key runner is a later option. One sandbox container per job, on the VPS.
+  - `apps/worker`: job runner that calls an `AgentRunner` interface. The first implementation spawns the Claude Code CLI (`claude -p`, subscription auth via `CLAUDE_CODE_OAUTH_TOKEN`, held only by the model gateway, never in the sandbox); an Agent SDK + API key runner is a later option. One sandbox container per job, on a separate sandbox VM.
   - `packages/shared`: zod schemas and types shared by all apps
 - **Git and CI:** GitHub + GitHub Actions
 

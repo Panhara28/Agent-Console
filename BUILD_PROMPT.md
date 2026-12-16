@@ -50,7 +50,7 @@ Next.js (web) ──HTTPS──► NestJS (api) ──BullMQ──► worker (Ag
 
 - The **web** app never talks to GitHub or Anthropic directly. Everything goes through the API.
 - The **API** owns authentication, roles, approvals, the job queue, webhooks and the audit log.
-- The **worker** clones the repo into a fresh, throwaway sandbox for each job, runs the agent through `AgentRunner` with the repo's own `.claude` settings, streams events back, and pushes only to a new branch.
+- The **worker** downloads the repo at an exact commit and passes it unopened into a fresh, throwaway sandbox for each job, runs the agent through `AgentRunner` with the repo's own `.claude` settings, streams events back, and pushes only to a new branch.
 
 ### Agent runner
 
@@ -58,8 +58,8 @@ The worker never calls a model directly. It calls an `AgentRunner` interface (de
 
 - **First implementation: `ClaudeCliRunner`.** It spawns the Claude Code CLI as a child process (no shell, arguments passed as an array):
   `claude -p <prompt> --output-format stream-json --verbose --max-turns <n> --allowedTools <list>`
-  - Authentication is the team's Claude subscription through `CLAUDE_CODE_OAUTH_TOKEN` (worker only). No `ANTHROPIC_API_KEY`.
-  - It runs with the cloned repo as its working directory, so the repo's `.claude/settings.json` permissions and hooks apply. Load project settings only, so nothing from the worker host's user settings leaks in.
+  - Authentication is the team's Claude subscription through `CLAUDE_CODE_OAUTH_TOKEN`, held only by the model gateway outside the sandbox (see `docs/plans/phase-3.md`; approved 2026-12-16). No `ANTHROPIC_API_KEY`.
+  - It runs with the unpacked repo as its working directory, so the repo's `.claude/settings.json` permissions and hooks apply. Load project settings only, so nothing from the worker host's user settings leaks in.
   - `--allowedTools` is an explicit per-job-type list (for example, `security_review` and `explain_finding` get read-only tools). Never `--dangerously-skip-permissions`, and never a `bypassPermissions` permission mode.
   - It parses the stream-json lines, validates each event with zod, and turns them into `log` / `stage_changed` events. It kills the process (and the sandbox) when the time limit or the cost cap is reached, using the cost reported in the stream.
   - Set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` so the CLI makes no telemetry or update calls.
@@ -148,11 +148,11 @@ This app runs an AI agent that writes code and has GitHub access, so treat it as
    - CPU, memory and PID limits, and a hard time limit.
    - The container is destroyed after the job.
    - The worker must **not** mount the host Docker socket. Use a hardened sandbox runtime (gVisor/runsc, Sysbox, or Firecracker) or a dedicated sandbox host. The planner proposes the design in Phase 3, and a human must approve it.
-2. **Network egress allowlist for the worker:** only `api.anthropic.com`, `github.com`, `api.github.com`, and the package registries. Block everything else. If the pinned Claude CLI needs another Anthropic host, add it only after checking it in Phase 3 and recording why.
-3. **No production secrets in the sandbox.** The worker gets:
-   - the Claude OAuth token (`CLAUDE_CODE_OAUTH_TOKEN`), passed only to the `claude` process
-   - a GitHub installation token scoped to one repository, valid for at most 1 hour, minted per job
-   It gets nothing else.
+2. **Network egress allowlist.** The sandbox reaches only the model gateway, the gateway reaches only `api.anthropic.com`, and the worker reaches only `api.github.com`, `codeload.github.com` (where GitHub's tarball endpoint redirects) and our own services. Block everything else. If the pinned Claude CLI needs another Anthropic host, add it only after checking it in Phase 3 and recording why. A later job type that needs `github.com` or the package registries adds them for that job type only, with approval.
+3. **No production secrets in the sandbox** (stricter since 2026-12-16; design in `docs/plans/phase-3.md`):
+   - the Claude OAuth token (`CLAUDE_CODE_OAUTH_TOKEN`) stays in the model gateway
+   - the GitHub installation token, scoped to one repository, valid for at most 1 hour and minted per job, stays in the worker
+   - the sandbox gets only a per-job gateway credential
 4. **GitHub App least privilege:**
    - Contents: read and write (push branches only)
    - Pull requests: read and write

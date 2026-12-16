@@ -1,6 +1,6 @@
 # Phase 3 plan: agent worker and security review
 
-Status: **proposed, not approved** (2026-12-16). The sandbox section is under human review. Neither the spike nor PR 3a starts before approval.
+Status: **approved** (2026-12-16), with decisions 1–6 as recommended and one change made at approval: the worker never runs git on an untrusted repository; it downloads the commit's tarball and passes it into the sandbox unopened. **Before PR 3e starts, the final sandbox section goes back to a human for review.**
 
 Items marked **[spike]** are assumptions about the Claude CLI, gVisor or Docker that haven't been tested yet.
 
@@ -35,7 +35,7 @@ API ──BullMQ──► worker ──fixed API──► broker ──► one g
 | Gateway   | Claude OAuth token                                                                       |
 | Sandbox   | Only a per-job gateway credential that expires with the job; useless outside its network |
 
-This is stricter than BUILD_PROMPT 5.3, which gives `CLAUDE_CODE_OAUTH_TOKEN` to the `claude` process. The target repository's hooks run under `claude -p`, so they are untrusted code next to that process, and a malicious repository could steal a token kept there.
+The OAuth token is not given to the `claude` process (BUILD_PROMPT 5.3 was amended to match). The target repository's hooks run under `claude -p`, so they are untrusted code next to that process, and a malicious repository could steal a token kept there.
 
 The worker's Redis user is limited to the BullMQ keys, because Redis also holds the login rate limits.
 
@@ -45,14 +45,37 @@ The worker's Redis user is limited to the BullMQ keys, because Redis also holds 
 - The gateway forwards only `POST /v1/messages` and its token-counting endpoint to `api.anthropic.com`, and replaces the per-job credential with the OAuth token.
 - The gateway rejects request bodies that use server-side web tools, remote MCP servers or URL-sourced content: each is a way out to the internet through Anthropic's servers.
 - The gateway enforces request, token and spend caps per job. A repository hook can call it directly and bypass the CLI's own limits.
-- The worker reaches only `github.com`, the API, Redis and the broker.
+- The worker reaches only `api.github.com`, `codeload.github.com`, the API, Redis and the broker. GitHub's tarball endpoint answers with a redirect to `codeload.github.com` (checked 2026-12-16), so that host is needed; the sandbox reaches neither.
 
 ### Per-job GitHub token
 
 - Minted by the API for one repository id with `contents: read`, after checking the installation's permissions again. Issued once per job lease.
 - The worker asks for it at job start over the internal API. It never goes into Redis, logs, command arguments, URLs or the sandbox.
-- The worker makes a bare, shallow fetch of one pinned commit (size and time caps, no submodules or LFS), revokes the token in a `finally`, then streams the bare repository into the container over stdin. The checkout happens inside the container.
-- Not GitHub's tarball and not `git archive`: `export-ignore` in `.gitattributes` would let a repository hide files from the review.
+- Used only to download the source, then revoked in a `finally`.
+
+### Getting the source into the sandbox
+
+_(Changed at approval.)_ Nothing outside the sandbox parses repository content: no git, no unpacking.
+
+1. **Download (worker).** `GET /repos/{owner}/{repo}/tarball/{sha}` with the full 40-character commit SHA, never a branch name. Exactly one redirect is followed, only to `https://codeload.github.com`, and without the `Authorization` header. For a private repository that URL carries a temporary credential, so it is treated as a secret and never logged. Time limit and compressed-size limit, counted while streaming.
+2. **Hand over (worker to broker to container).** The bytes are streamed to the container's stdin unopened: not decompressed, listed or inspected.
+3. **Unpack (inside the sandbox, before `claude` starts).** A small extractor in the image, as the non-root user, into an empty work directory. It refuses:
+   - absolute paths and any `..` path segment
+   - symbolic and hard links whose target is outside the work directory, and any entry that would be written through a link
+   - every entry type other than file, directory and link (devices, FIFOs, sockets)
+   - anything over the limits, counted on real unpacked bytes, not on the sizes the headers claim
+
+   Any refusal fails the job with a clear reason. Entries are never skipped, because a skipped file would be missing from the review without anyone noticing. Set-user-id bits and ownership are dropped.
+
+| Starting limit  | Value  |
+| --------------- | ------ |
+| Compressed size | 100 MB |
+| Unpacked size   | 500 MB |
+| One file        | 50 MB  |
+| Files and links | 50,000 |
+| Path length     | 1,024  |
+
+The work directory's own size limit is the backstop. There is no `.git` directory in the sandbox, so repository hooks that call git will fail there.
 
 ### How `claude -p` runs
 
@@ -73,7 +96,7 @@ claude -p <prompt> --output-format stream-json --verbose
 - Every stream line is untrusted and validated with zod. The final result must contain one JSON block matching the findings schema; otherwise the job fails and keeps the raw text.
 - **Limitation:** `.claude/agents/security-reviewer.md` expects Bash for `git diff` and the scanners. This version reviews a whole commit by reading files only.
 
-## Spike (after approval, before 3a)
+## Spike (before 3a)
 
 Throwaway code and containers, not merged:
 
@@ -82,7 +105,7 @@ Throwaway code and containers, not merged:
 3. The pinned CLI accepts every flag above. `--max-turns` is documented, but a search of the 2.1.348 `--help` output didn't find it.
 4. gVisor works with the per-job network, and repository settings can't turn on bypass mode.
 
-If item 1 fails, stop and ask. Don't fall back to putting the OAuth token in the sandbox.
+If the spike fails, stop and ask. The OAuth token is never put in the sandbox.
 
 ## Acceptance criteria
 
@@ -92,12 +115,13 @@ If item 1 fails, stop and ask. Don't fall back to putting the OAuth token in the
 4. The turn, cost and time limits each end the job and destroy the container.
 5. Invalid agent output gives a failed job with the raw text: no findings, no repair.
 6. SSE needs a session and access to the run, resumes from `Last-Event-ID`, and closes soon after the session is revoked.
-7. Tests show the sandbox holds no GitHub, Claude, database or Redis secret, and reaches only the gateway.
-8. A crashed worker or a lost enqueue never runs a job twice or leaves it running forever.
+7. A hostile tarball (absolute path, `..`, a link pointing outside, over a limit) fails the job and writes nothing outside the work directory.
+8. Tests show the sandbox holds no GitHub, Claude, database or Redis secret, and reaches only the gateway.
+9. A crashed worker or a lost enqueue never runs a job twice or leaves it running forever.
 
-## Decisions needed
+## Decisions (approved 2026-12-16)
 
-| #   | Decision                             | Recommendation                                                                                                                                                |
+| #   | Decision                             | Choice                                                                                                                                                        |
 | --- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1   | Sandbox host                         | A separate small VM for the broker and gateway. Sharing the VPS is cheaper, but a sandbox escape or broker compromise could then reach MySQL and the App key. |
 | 2   | OAuth token held by the gateway only | Yes. Amend BUILD_PROMPT (agent runner section and 5.3) and CLAUDE.md to match.                                                                                |
@@ -163,7 +187,7 @@ The first endpoint that uses it arrives in 3b; until then a test-only controller
 ### PR 3c: worker
 
 1. Environment config, API client, queue consumer.
-2. Source fetch and token revocation.
+2. Tarball download (redirect rule, limits) and token revocation.
 3. `AgentRunner`, stream parser and result parser; the replay runner lives under `test/` only.
 4. Limits and failure paths; the end-to-end test.
 
@@ -174,9 +198,11 @@ The first endpoint that uses it arrives in 3b; until then a test-only controller
 
 ### PR 3e: sandbox and real runner
 
+**Gate:** show the final sandbox section to a human and wait for their review before starting.
+
 1. Model gateway.
 2. Broker. It spawns the `docker` CLI with an argument array, so no extra package.
-3. Sandbox and worker Dockerfiles (pinned CLI version; git, bash and jq for the repository's hooks).
+3. Tarball extractor, with hostile-archive tests. Sandbox and worker Dockerfiles (pinned CLI version; bash and jq for the repository's hooks).
 4. `ClaudeCliRunner` and the argument builder.
 5. Isolation tests, orphan cleanup, docs and a human-run smoke test.
 
@@ -201,8 +227,10 @@ TOKEN_ENCRYPTION_KEY=
 ## Risks
 
 - A malicious repository can still hide or fake its own findings.
-- The broker has root-equivalent power on its host, which is why decision 1 recommends a separate one.
-- The worker's git parses untrusted pack data, outside the sandbox.
+- The broker has root-equivalent power on its host, which is why it runs on a separate VM (decision 1).
+- **GitHub's tarball can leave files out.** It honours `.gitattributes`: `export-ignore` drops files and `export-subst` rewrites some. A repository can hide a file from the review this way. Accepted in exchange for never running git on untrusted content. Proposed check, **not approved yet**, to decide before 3c: the worker reads the commit's file list from GitHub's Git Trees API and the job reports any file that is missing from the tarball or differs.
+- The tarball is hostile input. It is opened only inside the sandbox, so a bug in the extractor or the decompressor is contained there, next to no real secret.
+- The worker still handles the raw bytes and follows one redirect. The fixed host list, the size limit and dropping the `Authorization` header cover that.
 - The worker, broker and gateway add credentials to create, store and rotate.
 - A blocked duplicate request holds a database connection for up to 3 s.
 
