@@ -126,9 +126,13 @@ Adds the tables `Run`, `Job`, `JobEvent` and `Finding`, and a nullable `runId` o
 
 Rolling back the app needs no down migration: older code ignores the new tables and column.
 
+The later migration `user_disabled_reason` only adds a value to `Job.failureReason`. It needs no new grants. Run it before the new API. After a rollback, older code can't read runs that failed with that reason.
+
 **Configuration.** Leave `WORKER_API_TOKEN` empty until the sandbox is approved (PR 3e): empty turns agent jobs off. Later, generate it with `openssl rand -hex 32` and give it only to `api` and `worker`. The API accepts one value at a time, so a change interrupts running jobs: wait until none is running.
 
 The worker also needs `WORKER_API_URL`, the API's origin on the private network (`http://api:4000` in Compose), `REDIS_URL` with its own restricted Redis user, and `NODE_ENV=production`. Give it nothing else: with jobs on, it refuses to start if its environment has a database, GitHub App, webhook or Anthropic secret. Today every service shares one environment file, so split it first (see `docs/follow-ups.md`).
+
+Job limits (turns, cost, time, concurrency) are set in code (apps/api/src/jobs/job-policy.ts and the worker), not in env. Each worker process runs one job at a time.
 
 **Network.** The worker needs the API, Redis, `api.github.com` and `codeload.github.com`, and nothing else.
 

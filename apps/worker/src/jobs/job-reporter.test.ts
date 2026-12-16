@@ -76,7 +76,7 @@ describe("JobReporter", () => {
 
   it("renews the lease while nothing happens", async () => {
     const { reporter, requests } = setup({ heartbeatMs: 10 });
-    await pause(80);
+    for (let i = 0; i < 200 && requests.length < 2; i += 1) await pause(20);
     expect(requests.length).toBeGreaterThanOrEqual(2);
     expect(requests.every((events) => events.length === 0)).toBe(true);
     await reporter.finish(succeeded);

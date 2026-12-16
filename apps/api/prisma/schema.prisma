@@ -75,6 +75,7 @@ enum FailureReason {
   lease_expired
   not_started
   repository_disabled
+  user_disabled
 }
 
 enum JobEventType {

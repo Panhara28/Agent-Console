@@ -8,6 +8,7 @@ import {
 } from "@agent-console/shared";
 import type Redis from "ioredis";
 import request from "supertest";
+import { JobsService } from "../src/jobs/jobs.service";
 import { PrismaService } from "../src/prisma/prisma.service";
 import { FakeGitHub, json } from "./fake-github";
 import {
@@ -20,7 +21,7 @@ import {
   testConfig,
   testRedis,
 } from "./helpers";
-import { finding, log, queuedJob, startedJob, succeeded, usage } from "./jobs";
+import { finding, log, queuedJob, requestReview, startedJob, succeeded, usage } from "./jobs";
 
 describe("/internal/jobs (e2e)", () => {
   const github = new FakeGitHub("ghs_internal-e2e");
@@ -114,6 +115,71 @@ describe("/internal/jobs (e2e)", () => {
         code: "job_not_startable",
       });
       expect(await actionsOn(run.id)).toEqual(["run.requested by user", "job.started by agent"]);
+    });
+
+    it("cancels a user's queued reviews when the user is disabled, and nothing else", async () => {
+      const { jobId, run, repository } = await queuedJob(app, github);
+      const others = await queuedJob(app, github);
+      const admin = await signedInUser(prisma, "admin");
+      // The same user also has a review that is running.
+      const running = await startedJob(app, github);
+      await prisma.run.update({
+        where: { id: running.run.id },
+        data: { startedById: run.startedById },
+      });
+
+      await postJson(app, `/users/${run.startedById}/disable`, {}, admin.cookie).expect(200);
+      expect(await jobRow(jobId)).toMatchObject({
+        status: "failed",
+        failureReason: "user_disabled",
+        leaseId: null,
+      });
+      expect(await runRow(run.id)).toMatchObject({ status: "failed" });
+      expect(await actionsOn(run.id)).toEqual(["run.requested by user", "job.finished by system"]);
+      expect((await jobRow(others.jobId)).status).toBe("queued");
+      expect((await jobRow(running.jobId)).status).toBe("running");
+      await start(jobId).expect(409);
+
+      // The repository is free for someone else's review.
+      const { cookie } = await signedInUser(prisma, "operator");
+      await requestReview(app, repository.dbId, cookie).expect(202);
+    });
+
+    it("still disables the user when the cancelling fails, and the job can't start", async () => {
+      const { jobId, run } = await queuedJob(app, github);
+      const admin = await signedInUser(prisma, "admin");
+      const failing = jest
+        .spyOn(app.get(JobsService), "failIfDue")
+        .mockRejectedValue(new Error("busy"));
+      await postJson(app, `/users/${run.startedById}/disable`, {}, admin.cookie).expect(200);
+      failing.mockRestore();
+      expect((await jobRow(jobId)).status).toBe("queued");
+
+      expect((await start(jobId).expect(409)).body).toMatchObject({ code: "job_not_startable" });
+      expect(await jobRow(jobId)).toMatchObject({
+        status: "failed",
+        failureReason: "user_disabled",
+      });
+    });
+
+    it("waits for a disable that is under way, and then doesn't start", async () => {
+      const { jobId, run } = await queuedJob(app, github);
+      const holder = new PrismaService(testConfig().DATABASE_URL);
+      let starting: Promise<number> | undefined;
+      try {
+        await holder.$transaction(async (tx) => {
+          await tx.user.update({
+            where: { id: run.startedById },
+            data: { disabledAt: new Date() },
+          });
+          starting = start(jobId).then((res) => res.status);
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        });
+        expect(await starting).toBe(409);
+        expect((await jobRow(jobId)).failureReason).toBe("user_disabled");
+      } finally {
+        await holder.$disconnect();
+      }
     });
 
     it("fails the job of a disabled repository instead", async () => {

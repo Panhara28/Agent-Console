@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { inspect } from "node:util";
 import type { INestApplication } from "@nestjs/common";
@@ -8,6 +9,7 @@ import request from "supertest";
 import type { AgentRunner } from "../../worker/src/agent/agent-runner";
 import { type FixtureFiles, gitFixture } from "../../worker/test/git-fixture";
 import { readRecording, type Recording, replayRunner } from "../../worker/test/replay-runner";
+import { JobConsumer } from "../../worker/src/jobs/job-consumer";
 import { startWorker } from "../../worker/src/worker";
 import { PrismaService } from "../src/prisma/prisma.service";
 import { FakeGitHub, json } from "./fake-github";
@@ -293,5 +295,40 @@ describe("security review: API, queue and worker (e2e)", () => {
     expect(runs).toBe(1);
     expect(logged.join()).toContain("job_not_startable");
     expect(logged.join()).toContain("ignored a queue entry that isn't a job");
+  });
+
+  it("runs one job at a time", async () => {
+    const queueName = `${jobQueueNameOf(app)}-limit`;
+    const redisUrl = testConfig().REDIS_URL;
+    const connection = testRedis();
+    connection.options.maxRetriesPerRequest = null;
+    const queue = new Queue(queueName, { connection });
+    let running = 0;
+    let most = 0;
+    let done = 0;
+    const consumer = new JobConsumer({
+      redisUrl,
+      queueName,
+      log: () => undefined,
+      handle: async () => {
+        running += 1;
+        most = Math.max(most, running);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        running -= 1;
+        done += 1;
+      },
+    });
+    try {
+      await queue.addBulk([1, 2, 3].map(() => ({ name: "job", data: { jobId: randomUUID() } })));
+      for (let i = 0; i < 100 && done < 3; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect({ done, most }).toEqual({ done: 3, most: 1 });
+    } finally {
+      await consumer.close();
+      await queue.close();
+      connection.disconnect();
+      await clearRedisPrefix(redis, `bull:${queueName}:`);
+    }
   });
 });

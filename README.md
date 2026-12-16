@@ -138,7 +138,7 @@ All of these need an admin session except `POST /auth/password`, which any signe
 | `GET /users`              | Lists users, oldest first. Query: `cursor` (a user id), `limit` (1 to 100, default 50), `role`, `status` (`active` or `disabled`). Returns `{ items, nextCursor }`.                                              |
 | `POST /users`             | Creates a user: `{ email, role, password }`. The admin sets the initial password and hands it over outside the app; the user must change it on first login (see below). 409 if the email exists in any spelling. |
 | `PATCH /users/:id/role`   | Changes a role: `{ role }`. Applies on the user's next request (no new login needed). Your own role: 403.                                                                                                        |
-| `POST /users/:id/disable` | Disables an account and revokes all its sessions at once. Yourself: 403. Body `{}`.                                                                                                                              |
+| `POST /users/:id/disable` | Disables an account, revokes all its sessions at once and cancels its queued reviews. Yourself: 403. Body `{}`.                                                                                                  |
 | `POST /users/:id/enable`  | Re-enables an account. The user must log in again; old sessions stay revoked. Body `{}`.                                                                                                                         |
 | `POST /auth/password`     | Changes your own password: `{ currentPassword, newPassword }`. 5 attempts per 15 minutes (429 with `Retry-After`). A wrong current password is 403. Revokes all your sessions and sets new cookies (204).        |
 

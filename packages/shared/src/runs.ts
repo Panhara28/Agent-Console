@@ -47,6 +47,8 @@ export const FailureReasonSchema = z.enum([
   /** No worker picked the job up in time. */
   "not_started",
   "repository_disabled",
+  /** The user who requested it was disabled before it started. */
+  "user_disabled",
 ]);
 export type FailureReason = z.infer<typeof FailureReasonSchema>;
 
