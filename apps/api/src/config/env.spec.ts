@@ -1,10 +1,24 @@
+import { generateKeyPairSync } from "node:crypto";
+import { inspect } from "node:util";
 import { EnvValidationError, loadEnv } from "./env";
+
+/** Keys are generated here, never stored. PKCS#1 is the format GitHub's download uses. */
+const rsaKey = (bits: number) =>
+  generateKeyPairSync("rsa", { modulusLength: bits }).privateKey.export({
+    type: "pkcs1",
+    format: "pem",
+  }) as string;
+const base64 = (value: string) => Buffer.from(value).toString("base64");
+const appKeyPem = rsaKey(2048);
 
 const valid = {
   DATABASE_URL: "mysql://app:s3cret-value@127.0.0.1:3306/agent_console",
   WEB_ORIGIN: "http://localhost:3000",
   REDIS_URL: "redis://127.0.0.1:6379",
   GITHUB_WEBHOOK_SECRET: "unit-test-webhook-secret-0123456789",
+  GITHUB_APP_ID: "12345",
+  GITHUB_APP_SLUG: "agent-console-test",
+  GITHUB_APP_PRIVATE_KEY_BASE64: base64(appKeyPem),
 };
 
 function issuesOf(env: NodeJS.ProcessEnv): readonly string[] {
@@ -136,6 +150,81 @@ describe("loadEnv", () => {
       expect(loadEnv({ ...production, GITHUB_WEBHOOK_SECRET: secret }).GITHUB_WEBHOOK_SECRET).toBe(
         secret,
       );
+    });
+  });
+
+  describe("GITHUB_APP_*", () => {
+    const { GITHUB_APP_ID, GITHUB_APP_SLUG, GITHUB_APP_PRIVATE_KEY_BASE64, ...without } = valid;
+    const app = { GITHUB_APP_ID, GITHUB_APP_SLUG, GITHUB_APP_PRIVATE_KEY_BASE64 };
+    const production = {
+      ...without,
+      NODE_ENV: "production",
+      WEB_ORIGIN: "https://console.example.com",
+      REDIS_URL: "redis://:pw@redis:6379",
+    };
+
+    it("parses the App's settings and keeps the key unprintable", () => {
+      const config = loadEnv(valid);
+      expect(config).toMatchObject({ GITHUB_APP_ID: 12345, GITHUB_APP_SLUG: "agent-console-test" });
+      expect(config.GITHUB_APP_PRIVATE_KEY_BASE64?.export({ type: "pkcs1", format: "pem" })).toBe(
+        appKeyPem,
+      );
+      const printed = `${inspect(config, { depth: 10, showHidden: true })}${JSON.stringify(config)}`;
+      expect(printed).not.toContain("PRIVATE KEY-");
+      expect(printed).not.toContain(GITHUB_APP_PRIVATE_KEY_BASE64.slice(100, 140));
+      expect(printed).not.toContain(appKeyPem.split("\n")[3]);
+    });
+
+    it("is optional outside production, unset or empty", () => {
+      const empty = { GITHUB_APP_ID: "", GITHUB_APP_SLUG: "", GITHUB_APP_PRIVATE_KEY_BASE64: "" };
+      for (const env of [without, { ...without, ...empty }]) {
+        const config = loadEnv(env);
+        expect(config.GITHUB_APP_ID).toBeUndefined();
+        expect(config.GITHUB_APP_SLUG).toBeUndefined();
+        expect(config.GITHUB_APP_PRIVATE_KEY_BASE64).toBeUndefined();
+      }
+    });
+
+    it.each(Object.keys(app))("%s can't be the only one missing", (key) => {
+      expect(issuesOf({ ...valid, [key]: undefined })).toEqual([
+        `${key}: is required when another GITHUB_APP_ variable is set`,
+      ]);
+    });
+
+    it("production requires all three", () => {
+      expect(issuesOf(production)).toEqual(
+        Object.keys(app).map((key) => `${key}: is required in production`),
+      );
+      expect(loadEnv({ ...production, ...app }).GITHUB_APP_ID).toBe(12345);
+    });
+
+    it.each([
+      ["GITHUB_APP_ID", "0"],
+      ["GITHUB_APP_ID", "12canary"],
+      ["GITHUB_APP_ID", "1".repeat(16)],
+      ["GITHUB_APP_SLUG", "Canary"],
+      ["GITHUB_APP_SLUG", "canary/../x"],
+      ["GITHUB_APP_PRIVATE_KEY_BASE64", "canary"],
+      ["GITHUB_APP_PRIVATE_KEY_BASE64", base64("canary")],
+      ["GITHUB_APP_PRIVATE_KEY_BASE64", appKeyPem],
+    ])("rejects %s without echoing it (case %#)", (key, value) => {
+      const issues = issuesOf({ ...valid, [key]: value });
+      expect(issues).toHaveLength(1);
+      expect(issues[0]).toContain(`${key}: must be`);
+      expect(issues[0]).not.toContain("canary");
+      expect(issues[0]).not.toContain(value);
+    });
+
+    it("refuses a short RSA key and other key types", () => {
+      const ec = generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({
+        type: "pkcs8",
+        format: "pem",
+      }) as string;
+      for (const pem of [rsaKey(1024), ec]) {
+        expect(issuesOf({ ...valid, GITHUB_APP_PRIVATE_KEY_BASE64: base64(pem) })).toEqual([
+          "GITHUB_APP_PRIVATE_KEY_BASE64: must be an RSA key of at least 2048 bits",
+        ]);
+      }
     });
   });
 

@@ -90,9 +90,13 @@ It refuses an email that's already used and prints only the new user's id. It cr
 
 **Configuration.** `GITHUB_WEBHOOK_SECRET` goes to the `api` service only, never to the worker or the web app. Production refuses to start without one of at least 32 characters; generate it with `openssl rand -hex 32` and paste the same value into the App's settings. Split the shared `.env` in `deploy/docker-compose.yml` first (see `docs/follow-ups.md`), because today every service receives the whole file.
 
+`GITHUB_APP_ID`, `GITHUB_APP_SLUG` and `GITHUB_APP_PRIVATE_KEY_BASE64` also go to `api` only, and production refuses to start without all three. The private key can act on every repository the App is installed on, so the env split matters even more for it. The value is the whole downloaded key file in base64, on one line; delete the file afterwards. To replace a key: generate a second one in the App's settings, deploy it, then delete the old one there (GitHub accepts both meanwhile).
+
+**Outbound access.** Connecting a repository needs HTTPS from the `api` container to `api.github.com`, and a correct server clock: GitHub refuses the App's credentials when it is too far off (502, and `refused (401)` in the log).
+
 **First deploy (migration `github_integration`).** It only creates five new tables, so it can run while the old version serves traffic. `deploy.sh` runs the migration and restarts the API in one go, so the order is:
 
-1. Split the env files and set `GITHUB_WEBHOOK_SECRET` and **`NODE_ENV=production`** for `api`. `NODE_ENV` defaults to `development`, and nothing in `deploy/` sets it: without it the API starts even with no secret (webhooks answer 503), accepts a 16-character one, and also skips the https-origin and Redis-password checks. With it, a missing or short secret makes the new version refuse to start and the deploy fail.
+1. Split the env files and set `GITHUB_WEBHOOK_SECRET`, the three `GITHUB_APP_` variables and **`NODE_ENV=production`** for `api`. `NODE_ENV` defaults to `development`, and nothing in `deploy/` sets it: without it the API starts even with no secret (webhooks answer 503), accepts a 16-character one, and also skips the https-origin and Redis-password checks. With it, a missing or short secret makes the new version refuse to start and the deploy fail.
 2. Keep the App's webhook **inactive**, and deploy.
 3. **Re-run the app user's grants** (see "Database users"). Until then every webhook for a connected repository answers 500 ("command denied"). The generated SQL starts with `REVOKE ALL PRIVILEGES`, so run all of it as one batch at a quiet moment: requests that land between the revoke and the grants fail too.
 4. Activate the webhook.
@@ -103,7 +107,7 @@ It refuses an email that's already used and prints only the new user's id. It cr
 
 **Refused signatures** log `Refused <n> webhook(s) with an invalid signature` at most once a minute and aren't audited. A steady stream means a wrong secret on one side, or someone probing.
 
-**Changing the secret.** The API accepts one secret at a time. Set the new value on the API and in the App's settings as close together as possible, while the repositories are quiet. Deliveries in between get 401. Whether redelivering them helps depends on GitHub signing the redelivery with the new secret, which we haven't confirmed yet (check 9 in `docs/github-app-smoke-test.md`); if it doesn't, the state catches up with each item's next event. A final event (a merged pull request, a completed run) may have no next event, so compare anything that looks stuck as open or in progress with GitHub. Zero-downtime rotation is a follow-up.
+**Changing the secret.** The API accepts one secret at a time. Set the new value on the API and in the App's settings as close together as possible, while the repositories are quiet. Deliveries in between get 401. Once both sides match, redeliver the refused ones, oldest first: GitHub signs a redelivery with the App's current secret (confirmed in the smoke test on 2026-12-16, check 9). A final event (a merged pull request, a completed run) may have no next event, so don't skip this. Zero-downtime rotation is a follow-up.
 
 ## Login rate limits and account lockout
 

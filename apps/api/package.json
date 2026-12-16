@@ -20,6 +20,8 @@
     "@nestjs/common": "11.2.12",
     "@nestjs/core": "11.2.12",
     "@nestjs/platform-express": "11.2.12",
+    "@octokit/auth-app": "8.3.1",
+    "@octokit/request": "10.0.19",
     "@prisma/adapter-mariadb": "7.10.1",
     "@prisma/client": "7.10.1",
     "argon2": "0.45.2",

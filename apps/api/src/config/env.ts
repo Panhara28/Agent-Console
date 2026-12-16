@@ -1,3 +1,4 @@
+import { createPrivateKey, type KeyObject } from "node:crypto";
 import { z } from "zod";
 
 /** Thrown when the environment is invalid. The message lists keys and problems, never values. */
@@ -107,6 +108,46 @@ const webhookSecretSchema = z
     "must not start or end with whitespace",
   );
 
+/** An optional variable: an empty string (as in a copied example file) counts as unset. */
+const optionalString = z
+  .string()
+  .optional()
+  .transform((value) => (value === "" ? undefined : value));
+
+const MIN_APP_KEY_BITS = 2048;
+
+/**
+ * The App's private key: base64 of the whole PEM file GitHub generates. Kept as a KeyObject, which
+ * prints and serialises without the key. Problems never quote the value or OpenSSL's message.
+ */
+const appPrivateKeySchema = optionalString.transform((value, ctx): KeyObject | undefined => {
+  if (value === undefined) return undefined;
+  const fail = (message: string) => {
+    ctx.addIssue({ code: "custom", message });
+    return z.NEVER;
+  };
+  let key: KeyObject;
+  try {
+    key = createPrivateKey(Buffer.from(value, "base64"));
+  } catch {
+    return fail("must be the base64 of an unencrypted PEM private key");
+  }
+  if (
+    key.asymmetricKeyType !== "rsa" ||
+    (key.asymmetricKeyDetails?.modulusLength ?? 0) < MIN_APP_KEY_BITS
+  ) {
+    return fail(`must be an RSA key of at least ${MIN_APP_KEY_BITS} bits`);
+  }
+  return key;
+});
+
+/** All three, or none: without them connecting a repository answers 503. */
+const GITHUB_APP_KEYS = [
+  "GITHUB_APP_ID",
+  "GITHUB_APP_SLUG",
+  "GITHUB_APP_PRIVATE_KEY_BASE64",
+] as const;
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -119,6 +160,20 @@ const envSchema = z
     TRUST_PROXY: trustProxySchema,
     REDIS_URL: redisUrlSchema,
     GITHUB_WEBHOOK_SECRET: webhookSecretSchema,
+    GITHUB_APP_ID: optionalString.pipe(
+      z
+        .string()
+        .regex(/^[1-9][0-9]{0,14}$/, "must be the App's numeric id")
+        .transform(Number)
+        .optional(),
+    ),
+    GITHUB_APP_SLUG: optionalString.pipe(
+      z
+        .string()
+        .regex(/^[a-z0-9][a-z0-9-]{0,99}$/, "must be the name in the App's github.com/apps/ URL")
+        .optional(),
+    ),
+    GITHUB_APP_PRIVATE_KEY_BASE64: appPrivateKeySchema,
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === "production" && env.WEB_ORIGIN.some((o) => !o.startsWith("https://"))) {
@@ -144,6 +199,19 @@ const envSchema = z
         path: ["GITHUB_WEBHOOK_SECRET"],
         message: `is required in production, with at least ${MIN_WEBHOOK_SECRET_PRODUCTION} characters`,
       });
+    }
+    const missing = GITHUB_APP_KEYS.filter((key) => env[key] === undefined);
+    const production = env.NODE_ENV === "production";
+    if (production || missing.length < GITHUB_APP_KEYS.length) {
+      for (const key of missing) {
+        ctx.addIssue({
+          code: "custom",
+          path: [key],
+          message: production
+            ? "is required in production"
+            : "is required when another GITHUB_APP_ variable is set",
+        });
+      }
     }
   });
 

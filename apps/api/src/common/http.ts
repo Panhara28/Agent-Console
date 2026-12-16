@@ -1,3 +1,4 @@
+import { UnauthorizedException } from "@nestjs/common";
 import type { Role } from "@agent-console/shared";
 
 /** The authenticated principal the access guard attaches to the request. */
@@ -53,4 +54,10 @@ export interface ClientInfo {
 
 export function clientInfo(request: HttpRequest): ClientInfo {
   return { ip: request.ip, userAgent: headerValue(request, "user-agent")?.slice(0, 512) };
+}
+
+/** AccessGuard has set req.auth on every role-restricted route. */
+export function requireAuth(req: HttpRequest): RequestAuth {
+  if (!req.auth) throw new UnauthorizedException();
+  return req.auth;
 }

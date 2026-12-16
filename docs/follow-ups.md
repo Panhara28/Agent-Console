@@ -87,7 +87,7 @@ Done in Phase 1b (see `docs/plans/phase-1b.md`):
 A human adds these to the env example file (the agent can't edit it):
 
 - [x] `GITHUB_WEBHOOK_SECRET=` with a comment: api only; at least 32 characters in production (`openssl rand -hex 32`); empty turns webhooks off outside production.
-- [ ] For 2b: `GITHUB_APP_ID=`, `GITHUB_APP_SLUG=` and `GITHUB_APP_PRIVATE_KEY_BASE64=` (api only; base64 of the whole PEM file on one line).
+- [ ] For 2b: replace the old `GITHUB_APP_ID=000000` and `GITHUB_APP_PRIVATE_KEY_PATH` lines with empty `GITHUB_APP_ID=`, `GITHUB_APP_SLUG=` and `GITHUB_APP_PRIVATE_KEY_BASE64=` (api only; all three or none; base64 of the whole PEM file on one line). With the old lines the API refuses to start.
 
 Between 2a and 2b, on its own `chore/` branch:
 
@@ -119,7 +119,10 @@ Later:
 - [ ] Handle `installation` (deleted, suspended) and `repository` (renamed, transferred) events. Today a removed installation simply goes quiet.
 - [ ] Prune old `WebhookDelivery` rows (`receivedAt` is indexed). Keep them well past GitHub's redelivery window; after pruning, the ordering rules still stop an old event from changing newer state.
 - [ ] Two `pull_request` events from the same second that arrive out of order can leave the older state until the next event (GitHub's timestamps have one-second precision). **Before Phase 3 or 5 uses `headSha` or `state` for an approval or a run link, re-read the PR from the GitHub API at that moment** instead of trusting the stored row (2a security review #1).
-- [ ] Per-repository visibility: every signed-in user will see every connected repository.
+- [ ] Per-repository visibility: every signed-in user sees every connected repository, and its pull request titles, even when the repository is private on GitHub.
+- [ ] **Before running the API on more than one host:** connecting a repository detects a concurrent disable by comparing this process's clock with the stored `updatedAt`. Hosts whose clocks differ could miss it and re-enable the repository. Use a revision counter on `Repository` (schema change, needs approval) or the database's clock on both sides.
+- [ ] Prune old `CiCheck` rows. The pull request list returns only the newest run of each check, but MySQL still reads every run stored for the commits on the page.
+- [ ] Check the installation's permissions again before each use of a write token (Phase 3 and 5). Today they are checked only when a repository is connected, so a permission added later goes unnoticed.
 
 ## Phase 3/4 (jobs and clients)
 

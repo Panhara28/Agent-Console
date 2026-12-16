@@ -1,7 +1,10 @@
+import { createPrivateKey } from "node:crypto";
+import { inspect } from "node:util";
 import type { INestApplication, LoggerService } from "@nestjs/common";
 import type Redis from "ioredis";
 import request from "supertest";
 import { PrismaService } from "../src/prisma/prisma.service";
+import { FakeGitHub, json } from "./fake-github";
 import { ProbeModule } from "./fixtures/probe.module";
 import {
   connectRepository,
@@ -40,14 +43,18 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
   /** Holds a row lock for the 503 case; separate from the app's pool. */
   let holderClient: PrismaService;
   let redis: Redis;
+  const github = new FakeGitHub(`ghs_${CANARY}`);
   const logged: string[] = [];
   const responses: string[] = [];
   const secrets = new Set<string>([CANARY]);
   const spies: jest.SpyInstance[] = [];
 
   const capture = (...args: unknown[]) => {
+    // Objects in full: an error can hold a request with its headers.
     logged.push(
-      args.map((a) => (a instanceof Error ? `${a.message}\n${a.stack}` : String(a))).join(" "),
+      args
+        .map((a) => (typeof a === "string" ? a : inspect(a, { depth: 10, showHidden: true })))
+        .join(" "),
     );
   };
   const logger: LoggerService = {
@@ -79,7 +86,11 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
     for (const method of ["log", "info", "warn", "error", "debug"] as const) {
       spies.push(jest.spyOn(console, method).mockImplementation(capture));
     }
-    app = await createTestApp([ProbeModule], { logger, rateLimit: { emailLimit: 2 } });
+    app = await createTestApp([ProbeModule], {
+      logger,
+      rateLimit: { emailLimit: 2 },
+      githubFetch: github.fetch,
+    });
     prisma = app.get(PrismaService);
     holderClient = new PrismaService(testConfig().DATABASE_URL);
     redis = testRedis();
@@ -355,6 +366,40 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
     // The refusal must actually have been logged, or this proves nothing about its content.
     expect(logged.join("\n")).toContain("Refused 1 webhook(s) with an invalid signature");
 
+    // Connecting a repository: the App's key, its JWTs and the installation tokens, for success,
+    // not installed, wrong permissions, and GitHub failing (with and without an answer) after it
+    // issued a token.
+    const connect = (target: { owner: string; name: string }) =>
+      postJson(app, "/repositories", { owner: target.owner, name: target.name }, admin.cookie);
+    keep(await connect(github.add()).expect(200));
+    keep(await connect(github.add({ installation: null })).expect(404));
+    const excessive = github.add();
+    if (excessive.installation) excessive.installation.permissions.secrets = "write";
+    keep(await connect(excessive).expect(409));
+    for (const failure of [
+      () => json(401, { message: `${CANARY}-github-message` }),
+      () => Promise.reject(new TypeError(`${CANARY}-network-detail`)),
+    ]) {
+      const target = github.add();
+      github.intercept = (call) => (call.endsWith(target.name) ? failure() : undefined);
+      keep(await connect(target).expect(502));
+    }
+    expect(logged.join("\n")).toContain("GitHub request failed: refused (401)");
+    expect(logged.join("\n")).toContain("GitHub request failed: unavailable");
+    // At least one JWT and the three tokens.
+    expect(github.credentials.size).toBeGreaterThanOrEqual(4);
+    for (const credential of github.credentials) secrets.add(credential);
+    const keyBase64 = process.env.GITHUB_APP_PRIVATE_KEY_BASE64 ?? "";
+    // As GitHub supplies it (PKCS#1), and as Octokit gets it (PKCS#8), whose lines all differ.
+    const pem = Buffer.from(keyBase64, "base64").toString();
+    const converted = createPrivateKey(pem).export({ type: "pkcs8", format: "pem" }) as string;
+    const keyLines = [pem, converted].flatMap((key) => key.trim().split("\n").slice(1, -1));
+    expect(new Set(keyLines).size).toBeGreaterThan(40);
+    for (const line of [keyBase64, "PRIVATE KEY-----", ...keyLines]) {
+      // A last line of a few characters could match anything.
+      if (line.length >= 16) secrets.add(line);
+    }
+
     // 503: a login queued behind a held row lock gives up (DatabaseBusyFilter). Canary password,
     // cookies and Authorization header must reach neither its warning nor the response.
     const busyPassword = `${CANARY}-busy-password`;
@@ -417,6 +462,7 @@ describe("no headers, cookies or passwords in logs or responses (e2e)", () => {
     expect(auditText).toContain("user.password_changed");
     expect(auditText).toContain("user.created");
     expect(auditText).toContain("github.webhook_processed");
+    expect(auditText).toContain("repository.connected");
     // The forced change is recorded (flag included, not redacted) without any password.
     expect(auditText).toContain('"changeRequired":true');
 
