@@ -19,6 +19,7 @@ Open items found during Phase 0 that are outside its scope. Move each one to a G
 
 - [x] **Pin actions to commit SHAs** in `ci.yml`, `security.yml`, `claude.yml` and `claude-code-review.yml` (done in Phase 0).
 - [ ] **Pin scanner images** (gitleaks, semgrep, trivy) in `security.yml` to versions or digests instead of `:latest`.
+- [ ] Review report withheld by GitHub's secret patterns (1 in 56 runs, PR #17): rerun; switch to artifacts with our own scan only if it recurs.
 
 ## Environment template
 
