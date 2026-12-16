@@ -249,6 +249,13 @@ Built as follows, where the plan left it open:
 1. `GET /runs/:id/events` with `Last-Event-ID`.
 2. Periodic session re-check, connection cap, heartbeat.
 
+Built as follows, where the plan left it open:
+
+- The access token is looked up again before every read, and at least every 5 seconds, with the same rule as any request. So a stream ends within about 5 seconds of its access token (15 minutes). A client that is still signed in reconnects and resumes.
+- The end of a run is sent from the `Run` row, not from the worker's `job_finished` event: the API can end a job without one, and can turn a reported success into a failure.
+- Findings are marked `provisional` in the stream. Only `GET /runs/:id/findings` has results.
+- Limits: 10 streams per user and 500 per API process. A client that stops reading is cut off after 20 seconds.
+
 ### PR 3e: sandbox and real runner
 
 **Gate:** show the final sandbox section to a human and wait for their review before starting.

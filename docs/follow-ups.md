@@ -147,7 +147,9 @@ A human changes these in the env example file (the agent can't edit it):
 - [ ] 3e: decide whether a subagent's calls should count towards the 60-turn limit. The worker counts them, because the CLI doesn't, so a review that uses subagents a lot reaches the limit sooner.
 - [ ] Before jobs are turned on: `stop_grace_period: 60s` and `NODE_ENV: production` for the worker in `deploy/docker-compose.yml` (`docs/deploy-notes.md`).
 - [ ] 3e: list the Redis commands and keys the worker's restricted user needs, and test with that user.
-- [ ] 3d: the live stream must not present the findings of an unfinished or failed job as results: `JobEvent` holds them too.
+- [x] 3d: the live stream must not present the findings of an unfinished or failed job as results: `JobEvent` holds them too. They are marked `provisional`, and the end of the run comes from the `Run` row.
+- [ ] Phase 4 web: close the event stream when a `run` message says `succeeded` or `failed`. On a 401, refresh the session once, then open a new stream. `EventSource` can't send `Last-Event-ID` on a new stream: use `fetch` to resume there, or skip the events already shown by their `id`.
+- [ ] Load test with 100 viewers of one run (BUILD_PROMPT). Each makes three small database reads per change, and every 5 seconds.
 - [ ] 3e: a daily budget per repository, enforced by the gateway ($30 in the unused `AGENT_DAILY_BUDGET_USD_PER_REPO` setting, removed 2026-12-16). Today only the limit per job exists.
 - [ ] 3e: take the cost from the gateway. Until then `costUsd` is what the worker reports, and 0 for a job the API ended.
 - [ ] **`Idempotency-Key` on `POST /users`.** Left out on purpose: hashing the body would store a fast, crackable hash of the initial password. A retried create still answers 409 "email taken" for a user that was in fact created. It needs a keyed hash (HMAC with a server secret) or a hash that leaves the password out.
