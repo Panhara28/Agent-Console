@@ -107,7 +107,7 @@ It refuses an email that's already used and prints only the new user's id. It cr
 
 **Refused signatures** log `Refused <n> webhook(s) with an invalid signature` at most once a minute and aren't audited. A steady stream means a wrong secret on one side, or someone probing.
 
-**Changing the secret.** The API accepts one secret at a time. Set the new value on the API and in the App's settings as close together as possible, while the repositories are quiet. Deliveries in between get 401. Whether redelivering them helps depends on GitHub signing the redelivery with the new secret, which we haven't confirmed yet (check 9 in `docs/github-app-smoke-test.md`); if it doesn't, the state catches up with each item's next event. A final event (a merged pull request, a completed run) may have no next event, so compare anything that looks stuck as open or in progress with GitHub. Zero-downtime rotation is a follow-up.
+**Changing the secret.** The API accepts one secret at a time. Set the new value on the API and in the App's settings as close together as possible, while the repositories are quiet. Deliveries in between get 401. Once both sides match, redeliver the refused ones, oldest first: GitHub signs a redelivery with the App's current secret (confirmed in the smoke test on 2026-12-16, check 9). A final event (a merged pull request, a completed run) may have no next event, so don't skip this. Zero-downtime rotation is a follow-up.
 
 ## Login rate limits and account lockout
 

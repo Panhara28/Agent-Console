@@ -31,7 +31,7 @@ pnpm --filter api prisma migrate dev
 pnpm build
 ```
 
-Start a tunnel to port 4000, in its own window, with a tool your team already trusts. GitHub needs an `https://` URL. The tunnel makes your local API public, so stop it when you're done.
+Start a tunnel to port 4000, in its own window, with a tool your team already trusts. GitHub needs an `https://` URL. The tunnel makes your local API public, so stop it when you're done. Some free tunnels change their address while they run. If yours does, update the App's webhook URL and redeliver what was missed.
 
 ## 2. Create the App
 
@@ -191,7 +191,7 @@ sql "SELECT (SELECT COUNT(*) FROM WebhookDelivery) AS deliveries, (SELECT COUNT(
 2. Before installing the App, connect the repository ("Requests" above). Expect **404** with the install link.
 3. Install the App on that repository only, then connect again. Expect **200**, and one row from the Repository query. This step is required before merging: only real GitHub can prove that its token answer lists the repository, which the API insists on. If it answers 502 and the log says `mismatch`, stop and report it.
 4. Least privilege: give the App one extra permission (for example Administration: read), accept it on the installation, and connect again. Expect **409**. Remove it, accept, and connect again. Expect **200**.
-5. Rename the repository on GitHub and connect it under its **old** name. Expect **404** saying it was renamed or moved. Connect it under the new name: **200**, with the same `id`.
+5. Rename the repository on GitHub and connect it under its **old** name. Expect **404** with `github_app_not_installed` and a message that mentions renaming: GitHub answers the App 404 for an old name, not a redirect. Connect it under the new name: **200**, with the same `id`.
 
 ## 5. Check the events
 
