@@ -17,6 +17,7 @@ import {
   createTestApp,
   jobQueueNameOf,
   postJson,
+  sendJson,
   signedInUser,
   testConfig,
   testRedis,
@@ -149,7 +150,7 @@ describe("/internal/jobs (e2e)", () => {
       const { jobId, run } = await queuedJob(app, github);
       const admin = await signedInUser(prisma, "admin");
       const failing = jest
-        .spyOn(app.get(JobsService), "failIfDue")
+        .spyOn(app.get(JobsService), "cancelIfRefused")
         .mockRejectedValue(new Error("busy"));
       await postJson(app, `/users/${run.startedById}/disable`, {}, admin.cookie).expect(200);
       failing.mockRestore();
@@ -171,7 +172,7 @@ describe("/internal/jobs (e2e)", () => {
       });
       const admin = await signedInUser(prisma, "admin");
       const failing = jest
-        .spyOn(app.get(JobsService), "failIfDue")
+        .spyOn(app.get(JobsService), "cancelIfRefused")
         .mockRejectedValueOnce(new Error("busy"));
       await postJson(app, `/users/${first.run.startedById}/disable`, {}, admin.cookie).expect(200);
       expect(failing).toHaveBeenCalledTimes(2);
@@ -198,6 +199,51 @@ describe("/internal/jobs (e2e)", () => {
       } finally {
         await holder.$disconnect();
       }
+    });
+
+    it("cancels a user's queued reviews when the user loses the operator role", async () => {
+      const { jobId, run } = await queuedJob(app, github);
+      const others = await queuedJob(app, github);
+      const running = await startedJob(app, github);
+      await prisma.run.update({
+        where: { id: running.run.id },
+        data: { startedById: run.startedById },
+      });
+      const admin = await signedInUser(prisma, "admin");
+      const setRole = (role: string) =>
+        sendJson(app, "patch", `/users/${run.startedById}/role`, { role }, admin.cookie).expect(
+          200,
+        );
+
+      // These roles may start reviews too.
+      for (const role of ["approver", "admin", "operator"]) await setRole(role);
+      expect((await jobRow(jobId)).status).toBe("queued");
+
+      await setRole("viewer");
+      expect(await jobRow(jobId)).toMatchObject({
+        status: "failed",
+        failureReason: "user_role_lost",
+        leaseId: null,
+      });
+      expect(await runRow(run.id)).toMatchObject({ status: "failed" });
+      expect(await actionsOn(run.id)).toEqual(["run.requested by user", "job.finished by system"]);
+      expect((await jobRow(others.jobId)).status).toBe("queued");
+      expect((await jobRow(running.jobId)).status).toBe("running");
+      await start(jobId).expect(409);
+    });
+
+    it("doesn't start the job of a user who lost the role, if the cancelling missed it", async () => {
+      const { jobId, run } = await queuedJob(app, github);
+      await prisma.user.update({ where: { id: run.startedById }, data: { role: "viewer" } });
+      expect((await start(jobId).expect(409)).body).toMatchObject({ code: "job_not_startable" });
+      expect((await jobRow(jobId)).failureReason).toBe("user_role_lost");
+    });
+
+    it("cancels nothing when the user may start reviews again by then", async () => {
+      const { jobId, run } = await queuedJob(app, github);
+      await app.get(JobsService).cancelQueuedOf(run.startedById);
+      expect((await jobRow(jobId)).status).toBe("queued");
+      await start(jobId).expect(200);
     });
 
     it("fails the job of a disabled repository instead", async () => {

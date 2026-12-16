@@ -32,6 +32,11 @@ export const WorkerOnly = () => SetMetadata(ACCESS_RULE, { kind: "worker" } sati
 /** Roles allowed on operator routes: approvers and admins can do everything operators can. */
 export const OPERATOR_ROLES = ["operator", "approver", "admin"] as const satisfies readonly Role[];
 
+/** Whether a role may start reviews. */
+export function isOperatorRole(role: Role): boolean {
+  return (OPERATOR_ROLES as readonly Role[]).includes(role);
+}
+
 /** Marks a state-changing route and names the audit action it records. Checked by a route scan test. */
 export const Audited = (action: AuditAction) => SetMetadata(AUDITED_ACTION, action);
 

@@ -49,6 +49,8 @@ export const FailureReasonSchema = z.enum([
   "repository_disabled",
   /** The user who requested it was disabled before it started. */
   "user_disabled",
+  /** The user who requested it lost the role that allows it before it started. */
+  "user_role_lost",
 ]);
 export type FailureReason = z.infer<typeof FailureReasonSchema>;
 

@@ -76,6 +76,7 @@ enum FailureReason {
   not_started
   repository_disabled
   user_disabled
+  user_role_lost
 }
 
 enum JobEventType {
