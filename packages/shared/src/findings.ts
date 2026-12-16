@@ -31,6 +31,12 @@ export const AgentFindingSchema = z
   .strict();
 export type AgentFinding = z.infer<typeof AgentFindingSchema>;
 
+/** The one JSON block in a security review's answer. Anything else fails the job. */
+export const ReviewResultSchema = z
+  .object({ findings: z.array(AgentFindingSchema).max(MAX_FINDINGS_PER_JOB) })
+  .strict();
+export type ReviewResult = z.infer<typeof ReviewResultSchema>;
+
 /** A stored finding. The text fields are still untrusted. */
 export const FindingSchema = AgentFindingSchema.extend({
   id: z.string(),
