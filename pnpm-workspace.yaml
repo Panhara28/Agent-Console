@@ -11,6 +11,8 @@ onlyBuiltDependencies:
 # Optional native watcher for `jest --watch`; prebuilt binaries are used instead.
 ignoredBuiltDependencies:
   - "@parcel/watcher"
+  # Optional native speed-up for msgpackr (via bullmq); prebuilt binaries or plain JS are used.
+  - msgpackr-extract
 
 # Supply-chain hardening (flagged by semgrep's pnpm rules).
 # Wait 7 days before installing newly published versions.

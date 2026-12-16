@@ -16,6 +16,8 @@ import {
 } from "../src/auth/login-rate-limiter.service";
 import { PasswordService } from "../src/auth/password.service";
 import { type Fetch, GITHUB_FETCH } from "../src/github/github-app.client";
+import { JOB_QUEUE_OPTIONS, type JobQueueOptions } from "../src/jobs/job-queue.service";
+import { SWEEP_INTERVAL_MS } from "../src/jobs/job-sweeper.service";
 import { PrismaService } from "../src/prisma/prisma.service";
 import { createRedisClient } from "../src/redis/redis.module";
 
@@ -56,6 +58,10 @@ export async function createTestApp(
     .useValue(rateLimit)
     .overrideProvider(GITHUB_FETCH)
     .useValue(options.githubFetch ?? noNetwork)
+    .overrideProvider(SWEEP_INTERVAL_MS)
+    .useValue(null)
+    .overrideProvider(JOB_QUEUE_OPTIONS)
+    .useValue({ name: `test-${randomUUID()}` } satisfies JobQueueOptions)
     .compile();
   const app = moduleRef.createNestApplication({
     bodyParser: false,
@@ -198,6 +204,21 @@ export async function signedInUser(
     },
   });
   return { userId: user.id, cookie: `${ACCESS_COOKIE}=${token}` };
+}
+
+/** Calls an /internal route as the worker does: a bearer token, no Origin and no cookies. */
+export function asWorker(
+  app: INestApplication,
+  path: string,
+  body: object = {},
+  token = testConfig().WORKER_API_TOKEN,
+) {
+  return request(app.getHttpServer()).post(path).set("Authorization", `Bearer ${token}`).send(body);
+}
+
+/** The app's own job queue in Redis. Delete `bull:<name>:` keys with clearRedisPrefix. */
+export function jobQueueNameOf(app: INestApplication): string {
+  return app.get<JobQueueOptions>(JOB_QUEUE_OPTIONS).name;
 }
 
 /** A Redis client for tests, on the same REDIS_URL as the app. */

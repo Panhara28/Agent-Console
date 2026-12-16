@@ -1,8 +1,14 @@
-import { ForbiddenException, UnauthorizedException, type ExecutionContext } from "@nestjs/common";
+import {
+  type ExecutionContext,
+  ForbiddenException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
 import { PasswordChangeRequiredErrorSchema } from "@agent-console/shared";
 import type { HttpRequest, RequestAuth } from "../common/http";
 import { ACCESS_COOKIE } from "../common/tokens";
+import type { AppConfig } from "../config/env";
 import {
   type AccessRule,
   AllowPendingPasswordChange,
@@ -20,6 +26,7 @@ const operator: RequestAuth = {
   mustChangePassword: false,
 };
 
+const config = { WORKER_API_TOKEN: "w".repeat(32) } as AppConfig;
 const handler = (): void => undefined;
 
 function run(
@@ -31,7 +38,7 @@ function run(
     get: jest.fn(() => opts.allowPending),
   } as unknown as Reflector;
   const resolve = jest.fn().mockResolvedValue(opts.auth ?? null);
-  const guard = new AccessGuard(reflector, { resolve } as unknown as SessionResolver);
+  const guard = new AccessGuard(reflector, { resolve } as unknown as SessionResolver, config);
   const request: HttpRequest = {
     method: "GET",
     headers: {},
@@ -186,7 +193,11 @@ describe("AccessGuard", () => {
 
     function runReal(controller: { prototype: object }, method: string) {
       const resolve = jest.fn().mockResolvedValue(flaggedUser);
-      const guard = new AccessGuard(new Reflector(), { resolve } as unknown as SessionResolver);
+      const guard = new AccessGuard(
+        new Reflector(),
+        { resolve } as unknown as SessionResolver,
+        config,
+      );
       const request: HttpRequest = {
         method: "GET",
         headers: {},
@@ -223,5 +234,64 @@ describe("AccessGuard", () => {
       await expect(result).resolves.toBe(true);
       expect(request.auth).toEqual(flaggedUser);
     });
+  });
+});
+
+describe("AccessGuard on a @WorkerOnly() route", () => {
+  const secret = "w".repeat(32);
+
+  function call(authorization: string | undefined) {
+    const resolve = jest.fn().mockResolvedValue({ ...operator, role: "admin" });
+    const reflector = { getAllAndOverride: () => ({ kind: "worker" }) } as unknown as Reflector;
+    const guard = new AccessGuard(
+      reflector,
+      { resolve } as unknown as SessionResolver,
+      {
+        WORKER_API_TOKEN: secret,
+      } as AppConfig,
+    );
+    const request: HttpRequest = {
+      method: "POST",
+      headers: { authorization },
+      cookies: { [ACCESS_COOKIE]: "t" },
+    };
+    const context = {
+      getHandler: () => handler,
+      getClass: () => undefined,
+      switchToHttp: () => ({ getRequest: () => request }),
+    } as unknown as ExecutionContext;
+    return { result: guard.canActivate(context), resolve, request };
+  }
+
+  it("admits the worker's bearer token, without a session or a principal", async () => {
+    const { result, resolve, request } = call(`Bearer ${secret}`);
+    await expect(result).resolves.toBe(true);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(request.auth).toBeUndefined();
+  });
+
+  it.each([undefined, "", secret, "Bearer ", `Bearer ${secret}x`, `Basic ${secret}`, "Bearer w"])(
+    "refuses %p, even with an admin's session cookie",
+    async (authorization) => {
+      const { result, resolve } = call(authorization);
+      await expect(result).rejects.toBeInstanceOf(UnauthorizedException);
+      expect(resolve).not.toHaveBeenCalled();
+    },
+  );
+
+  it("is off when no token is configured", async () => {
+    const guard = new AccessGuard(
+      { getAllAndOverride: () => ({ kind: "worker" }) } as unknown as Reflector,
+      {} as SessionResolver,
+      {} as AppConfig,
+    );
+    const context = {
+      getHandler: () => handler,
+      getClass: () => undefined,
+      switchToHttp: () => ({
+        getRequest: () => ({ method: "POST", headers: { authorization: "Bearer undefined" } }),
+      }),
+    } as unknown as ExecutionContext;
+    await expect(guard.canActivate(context)).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 });

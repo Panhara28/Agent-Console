@@ -183,6 +183,71 @@ describe("GitHubAppClient", () => {
     expect(await failureOf(client.readRepository(77, "octo", "hello"))).toMatchObject({ failure });
   });
 
+  describe("createSourceToken", () => {
+    const REF = "GET /repos/octo/hello/git/ref/heads%2Fmain";
+    const REVOKE = "DELETE /installation/token";
+    const sha = "a".repeat(40);
+    const target = { installationId: 77, repositoryId: 9, owner: "octo", name: "hello" };
+    const answers = {
+      [FIND]: () => json(200, installation),
+      [TOKENS]: () => issueToken({ permissions: { contents: "read", metadata: "read" } }),
+      [READ]: () => json(200, repository),
+      [REF]: () => json(200, { object: { type: "commit", sha } }),
+      [REVOKE]: () => new Response(null, { status: 204 }),
+    };
+    const called = (calls: Call[]) => calls.map((c) => `${c.method} ${new URL(c.url).pathname}`);
+
+    it("asks for contents: read on one repository id, and returns the branch's commit", async () => {
+      const { calls, client } = fakeGitHub(answers);
+      expect(await client.createSourceToken(target)).toEqual({
+        token: TOKEN,
+        expiresAt: "2030-01-01T00:00:00Z",
+        owner: "Octo",
+        name: "Hello",
+        commitSha: sha,
+      });
+      expect(called(calls)).toEqual([FIND, TOKENS, READ, REF]);
+      expect(calls[1]?.body).toEqual({ repository_ids: [9], permissions: { contents: "read" } });
+    });
+
+    it.each([
+      ["another installation", { ...installation, id: 78 }],
+      ["a suspended one", { ...installation, suspended_at: "2030-01-01T00:00:00Z" }],
+      [
+        "extra permissions",
+        { ...installation, permissions: { ...APP_PERMISSIONS, administration: "write" } },
+      ],
+    ])("mints nothing for %s", async (_name, changed) => {
+      const { calls, client } = fakeGitHub({ ...answers, [FIND]: () => json(200, changed) });
+      const err = await failureOf(client.createSourceToken(target));
+      expect(err.failure).toBe("not_approved");
+      expect(called(calls)).toEqual([FIND]);
+    });
+
+    it.each([
+      ["covers another repository", { [TOKENS]: () => issueToken({ repositories: [{ id: 10 }] }) }],
+      [
+        "can do more than read contents",
+        { [TOKENS]: () => issueToken({ permissions: { contents: "write" } }) },
+      ],
+      [
+        "reads a repository with the same name",
+        { [READ]: () => json(200, { ...repository, id: 10 }) },
+      ],
+      ["can't find the branch", { [REF]: () => json(404, {}) }],
+      [
+        "gets a ref that isn't a commit",
+        { [REF]: () => json(200, { object: { type: "tag", sha } }) },
+      ],
+    ])("revokes a token that %s", async (_name, changed) => {
+      const { calls, client } = fakeGitHub({ ...answers, ...changed });
+      const err = await failureOf(client.createSourceToken(target));
+      expect(inspect(err, { depth: 10, showHidden: true })).not.toContain(TOKEN);
+      expect(called(calls).at(-1)).toBe(REVOKE);
+      expect(calls.at(-1)?.authorization).toBe(`bearer ${TOKEN}`);
+    });
+  });
+
   it("logs GitHub's deprecation notices through our logger, without the URL", async () => {
     const consoleWarn = jest.spyOn(console, "warn").mockImplementation();
     const warn = jest.spyOn(Logger.prototype, "warn").mockImplementation();

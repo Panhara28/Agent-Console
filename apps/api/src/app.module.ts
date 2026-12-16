@@ -10,9 +10,11 @@ import { GitHubModule } from "./github/github.module";
 import { HealthController } from "./health/health.controller";
 import { ReadyController } from "./health/ready.controller";
 import { IdempotencyModule } from "./idempotency/idempotency.module";
+import { JobsModule } from "./jobs/jobs.module";
 import { PrismaModule } from "./prisma/prisma.module";
 import { RedisModule } from "./redis/redis.module";
 import { RepositoriesModule } from "./repositories/repositories.module";
+import { RunsModule } from "./runs/runs.module";
 import { UsersModule } from "./users/users.module";
 
 @Module({})
@@ -32,6 +34,8 @@ export class AppModule {
         UsersModule,
         GitHubModule,
         RepositoriesModule,
+        JobsModule,
+        RunsModule,
         ...extraImports,
       ],
       controllers: [HealthController, ReadyController],

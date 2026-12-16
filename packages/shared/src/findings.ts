@@ -36,7 +36,7 @@ export const FindingSchema = AgentFindingSchema.extend({
 }).strict();
 export type Finding = z.infer<typeof FindingSchema>;
 
-/** In the order the agent reported them, paged by an exclusive id cursor. */
+/** Paged by an exclusive id cursor. */
 export const FindingListQuerySchema = z
   .object({
     cursor: z.uuid().optional(),

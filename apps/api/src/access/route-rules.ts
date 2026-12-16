@@ -145,7 +145,10 @@ export function listRoutes(
  *   @Authenticated() (the guard only consults it for handlers, and a @Public() or @Roles()
  *   route has no business opting in)
  * - @SkipCsrf() on a controller class, or on a handler that doesn't itself verify a webhook
- *   signature (@UseGuards(WebhookSignatureGuard)): nothing else may opt out of the CSRF check
+ *   signature (@UseGuards(WebhookSignatureGuard)) or admit only the worker (@WorkerOnly()):
+ *   nothing a browser session can use may opt out of the CSRF check
+ * - @WorkerOnly() outside /internal/, or another rule inside it (the reverse proxy blocks that
+ *   path), or on a controller class
  */
 export function findRouteRuleViolations(
   discovery: DiscoveryService,
@@ -170,8 +173,16 @@ export function findRouteRuleViolations(
     if (info.classSkipsCsrf) {
       violations.push(`${route}: @SkipCsrf() at class level`);
     }
-    if (info.skipsCsrf && !info.verifiesWebhookSignature) {
-      violations.push(`${route}: @SkipCsrf() without WebhookSignatureGuard on the handler`);
+    if (info.skipsCsrf && !info.verifiesWebhookSignature && rule?.kind !== "worker") {
+      violations.push(
+        `${route}: @SkipCsrf() without WebhookSignatureGuard or @WorkerOnly() on the handler`,
+      );
+    }
+    if ((rule?.kind === "worker") !== info.path.startsWith("/internal/")) {
+      violations.push(`${route}: @WorkerOnly() and the /internal/ path must go together`);
+    }
+    if (classRule?.kind === "worker") {
+      violations.push(`${route}: @WorkerOnly() at class level`);
     }
     if (info.classAllowsPendingPasswordChange) {
       violations.push(`${route}: @AllowPendingPasswordChange() at class level`);
