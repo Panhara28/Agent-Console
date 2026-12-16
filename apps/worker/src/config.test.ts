@@ -1,6 +1,7 @@
 import { ConfigError, FORBIDDEN_SECRETS, loadJobsConfig } from "./config.js";
 
 const valid = {
+  NODE_ENV: "test",
   WORKER_API_TOKEN: "unit-test-worker-token-0123456789ab",
   WORKER_API_URL: "http://api:4000",
   REDIS_URL: "redis://:pw@redis:6379",
@@ -45,6 +46,7 @@ describe("loadJobsConfig", () => {
 
   it("names missing variables", () => {
     const message = issuesOf({ WORKER_API_TOKEN: valid.WORKER_API_TOKEN });
+    expect(message).toContain("NODE_ENV: ");
     expect(message).toContain("WORKER_API_URL: is required");
     expect(message).toContain("REDIS_URL: is required");
   });
@@ -54,6 +56,12 @@ describe("loadJobsConfig", () => {
     expect(message).toContain(`${key}: the worker must not have it`);
     expect(message).not.toContain("canary");
     expect(loadJobsConfig({ ...valid, NODE_ENV: "production", [key]: "" })).not.toBeNull();
+  });
+
+  it("refuses secrets too when NODE_ENV is missing", () => {
+    const message = issuesOf({ ...valid, NODE_ENV: undefined, DATABASE_URL: "canary" });
+    expect(message).toContain("NODE_ENV: ");
+    expect(message).toContain("DATABASE_URL: the worker must not have it");
   });
 
   it("needs a Redis password in production", () => {

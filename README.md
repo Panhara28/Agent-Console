@@ -197,7 +197,7 @@ If the database is busy (a row lock held for more than 3 s, an expired transacti
 3. Hands the source to an `AgentRunner`. Its sandbox unpacks the source, compares every path and blob hash with GitHub's list, then runs the agent. Today only tests have a runner, which replays stored output.
 4. Accepts exactly one JSON block with findings. Anything else fails the job and keeps the raw answer. A job also fails at its turn, cost or time limit, or when the source doesn't match the list.
 
-- Worker settings: `WORKER_API_TOKEN` (empty: jobs are off), `WORKER_API_URL` (the API's origin on the private network, such as `http://api:4000`) and `REDIS_URL`. With jobs on, production refuses to start the worker if its environment has a database, GitHub App, webhook or Anthropic secret.
+- Worker settings: `WORKER_API_TOKEN` (empty: jobs are off), `WORKER_API_URL` (the API's origin on the private network, such as `http://api:4000`) and `REDIS_URL`. With jobs on, `NODE_ENV` is required too, and except in development and tests the worker refuses to start if its environment has a database, GitHub App, webhook or Anthropic secret.
 - Submodules and Git LFS content can't be reviewed. The run's log names them.
 - `apps/api/test/worker.e2e-spec.ts` runs a review through the API, queue and worker.
 

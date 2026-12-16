@@ -4,8 +4,11 @@ import { createHealthServer, parsePort } from "./health.js";
 import { logToStdout as log } from "./log.js";
 import { startWorker } from "./worker.js";
 
-/** Docker kills a container 10 seconds after asking it to stop. */
-const SHUTDOWN_MS = 8_000;
+/**
+ * Enough to wait for a source token that the API is fetching, and to give it back. The container
+ * needs a longer `stop_grace_period` (docs/deploy-notes.md), or Docker ends the process first.
+ */
+const SHUTDOWN_MS = 55_000;
 
 /** PR 3e returns the sandbox here. Until then no job is taken from the queue. */
 function createRunner(): AgentRunner | null {

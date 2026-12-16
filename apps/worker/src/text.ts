@@ -2,9 +2,13 @@ import { jsonBytes } from "@agent-console/shared";
 
 const LONE_SURROGATE = /[\uD800-\uDFFF]/gu;
 
-/** At most `maxLength` characters of well-formed Unicode, as `untrustedText` demands. */
+/**
+ * At most `maxLength` characters of well-formed Unicode, as `untrustedText` demands. A copy: a
+ * plain slice would keep the whole original in memory for as long as the piece is used.
+ */
 export function cutText(text: string, maxLength: number): string {
-  return text.slice(0, maxLength).replace(LONE_SURROGATE, "�");
+  const piece = text.slice(0, maxLength).replace(LONE_SURROGATE, "\uFFFD");
+  return Buffer.from(piece, "utf8").toString("utf8");
 }
 
 /** The longest start of the text that takes at most `maxBytes` once it is JSON. */

@@ -14,7 +14,7 @@ import { type ApiClient, ApiUnavailableError } from "./api-client.js";
 export const MAX_EVENTS_BYTES = 100_000;
 const MAX_EVENTS_PER_REQUEST = 100;
 /** Room for every finding, the stage and the worker's own lines, however much the agent logs. */
-export const MAX_LOG_EVENTS = MAX_JOB_EVENTS - MAX_FINDINGS_PER_JOB - 10;
+export const MAX_LOG_EVENTS = MAX_JOB_EVENTS - MAX_FINDINGS_PER_JOB - 150;
 /** Logs wait here while the API is away. Past this, new ones are dropped. */
 const MAX_WAITING_EVENTS = 1_000;
 

@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { inPieces, readRecording, type Recording } from "../../test/replay-runner.js";
 import type { AgentEvent, AgentResult } from "./agent-runner.js";
-import { MAX_LINE_LENGTH, readClaudeStream } from "./claude-stream.js";
+import { MAX_LINE_LENGTH, MAX_OUTPUT_BYTES, readClaudeStream } from "./claude-stream.js";
 import { parseReviewResult } from "./review-result.js";
 
 const FIXTURES = fileURLToPath(new URL("../../test/fixtures", import.meta.url));
@@ -127,6 +127,28 @@ describe("readClaudeStream", () => {
     ["an error", [result({ subtype: "error_during_execution" })], failed("error_during_execution")],
   ])("fails on %s", async (_name, output, expected) => {
     expect((await lines(...output)).result).toEqual<AgentResult>(expected);
+  });
+
+  it("stops when the whole output is too large", async () => {
+    const line = Buffer.from(`${JSON.stringify({ type: "user", pad: "x".repeat(1024 * 1024) })}\n`);
+    let received = 0;
+    const { result: end } = await read(
+      (async function* () {
+        for (;;) {
+          received += line.length;
+          yield line;
+        }
+      })(),
+    );
+    expect(end).toEqual(failed("too large"));
+    expect(received).toBeLessThanOrEqual(MAX_OUTPUT_BYTES + line.length);
+  });
+
+  it("refuses a message with too many blocks, and cuts a long text", async () => {
+    const { result: end } = await lines(message("a", Array(1_001).fill({ type: "x" })), result());
+    expect(end).toEqual(failed("message"));
+    const { events } = await lines(message("a", [{ type: "text", text: "x".repeat(50_000) }]));
+    expect(events[0]).toMatchObject({ text: "x".repeat(8_000) });
   });
 
   it("stops at an endless line", async () => {

@@ -1,9 +1,13 @@
-import type { JobUsage } from "@agent-console/shared";
+import { type JobUsage, MAX_LOG_TEXT_LENGTH } from "@agent-console/shared";
 import { z } from "zod";
+import { cutText } from "../text.js";
 import { type AgentEvent, type AgentResult, NO_USAGE } from "./agent-runner.js";
 
 /** One line can hold a whole file that the agent read. */
 export const MAX_LINE_LENGTH = 16 * 1024 * 1024;
+/** For the whole run. A review of 60 turns stays far below this. */
+export const MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
+const MAX_BLOCKS = 1_000;
 const MAX_TOOL_TEXT = 300;
 const MAX_INT = 2_147_483_647;
 
@@ -21,7 +25,7 @@ const LineSchema = z.object({ type: z.string().max(100) });
 const AssistantSchema = z.object({
   message: z.object({
     id: z.string().min(1).max(200),
-    content: z.array(z.object({ type: z.string().max(100) }).loose()),
+    content: z.array(z.object({ type: z.string().max(100) }).loose()).max(MAX_BLOCKS),
     usage: TokensSchema,
   }),
 });
@@ -95,14 +99,16 @@ function* describe(content: readonly { type: string }[]): Generator<AgentEvent> 
   for (const block of content) {
     if (block.type === "text") {
       const { text } = parse(TextSchema, block, "text");
-      if (text.trim() !== "") yield { type: "log", source: "agent", text };
+      if (text.trim() !== "") {
+        yield { type: "log", source: "agent", text: cutText(text, MAX_LOG_TEXT_LENGTH) };
+      }
     } else if (block.type === "tool_use") {
       const { name, input } = parse(ToolUseSchema, block, "tool call");
       const text = `${name} ${JSON.stringify(input) ?? ""}`;
       yield {
         type: "log",
         source: "tool",
-        text: text.length > MAX_TOOL_TEXT ? `${text.slice(0, MAX_TOOL_TEXT)}…` : text,
+        text: text.length > MAX_TOOL_TEXT ? `${cutText(text, MAX_TOOL_TEXT)}…` : text,
       };
     }
   }
@@ -150,7 +156,10 @@ async function* readLines(output: AsyncIterable<Uint8Array>): AsyncGenerator<str
   const decoder = new TextDecoder();
   let parts: string[] = [];
   let length = 0;
+  let received = 0;
   for await (const chunk of output) {
+    received += chunk.byteLength;
+    if (received > MAX_OUTPUT_BYTES) throw new StreamError("The agent's output is too large");
     const text = decoder.decode(chunk, { stream: true });
     let from = 0;
     for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", from)) {

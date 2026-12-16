@@ -20,10 +20,13 @@ import { type ApiClient, ApiConflictError, ApiUnavailableError } from "./api-cli
 import { fitsInRequest, JobReporter, type ReporterTimes } from "./job-reporter.js";
 
 /** How long a stopped runner may take to destroy its sandbox before the job is reported anyway. */
-export const STOP_GRACE_MS = 10_000;
-/** Paths shown in one log line. */
-const MAX_PATHS_SHOWN = 10;
+export const STOP_GRACE_MS = 5_000;
 const MAX_PATH_LENGTH_SHOWN = 200;
+/** Of files that don't match. Any one of them fails the job. */
+const MAX_MISMATCHES_SHOWN = 10;
+/** Content that wasn't reviewed must be named, so this list gets many lines. */
+const PATHS_PER_LINE = 25;
+const MAX_NOT_REVIEWED_LINES = 50;
 
 export interface JobDependencies {
   api: ApiClient;
@@ -69,6 +72,7 @@ class JobRun {
   private readonly reporter: JobReporter;
   private stopReason: StopReason | undefined;
   private usage: JobUsage = NO_USAGE;
+  private sourceChecked = false;
 
   constructor(
     private readonly job: StartJobResponse,
@@ -149,6 +153,10 @@ class JobRun {
       case "failed":
         return { ok: false, reason: "agent_error", detail: result.detail, usage };
       case "completed": {
+        // Nobody may take a review for complete when the source was never checked.
+        if (!this.sourceChecked) throw new Error("the source wasn't checked");
+        const limit = this.limitPassed(usage);
+        if (limit) return { ok: false, reason: limit, detail: LIMIT_DETAILS[limit], usage };
         const findings = parseReviewResult(result.text);
         if (findings?.every(fitsInRequest)) return { ok: true, findings, usage };
         return {
@@ -178,18 +186,11 @@ class JobRun {
     const { jobId, type, limits } = this.job;
     const { signal } = this.stopper;
     if (signal.aborted) throw new Stopped();
-    const stopped = new Promise<never>((_resolve, reject) => {
-      signal.addEventListener("abort", () => reject(new Stopped()), { once: true });
-    });
-    stopped.catch(() => undefined);
     const run = this.deps.runner.run({ jobId, type, limits, source, signal });
     let ended = false;
     try {
       for (;;) {
-        const next = run.next();
-        // After a stop nobody waits for it any more.
-        next.catch(() => undefined);
-        const step = await Promise.race([next, stopped]);
+        const step = await unlessStopped(run.next(), signal);
         if (step.done) {
           ended = true;
           return step.value;
@@ -210,6 +211,7 @@ class JobRun {
         this.reporter.log(event.source, event.text);
         break;
       case "source_checked":
+        this.sourceChecked = true;
         this.reporter.log("worker", `All ${event.check.files} files match GitHub's list.`);
         for (const line of describeNotReviewed(event.check.notReviewed)) {
           this.reporter.log("worker", line);
@@ -218,9 +220,15 @@ class JobRun {
       case "usage":
         this.usage = event.usage;
         // The CLI doesn't count its subagents' turns, so it wouldn't stop here by itself.
-        if (event.usage.turns > this.job.limits.maxTurns) this.stop("turn_limit");
+        if (this.limitPassed(event.usage) === "turn_limit") this.stop("turn_limit");
         break;
     }
+  }
+
+  private limitPassed(usage: JobUsage): "turn_limit" | "cost_limit" | null {
+    const { maxTurns, maxCostUsd } = this.job.limits;
+    if (usage.turns > maxTurns) return "turn_limit";
+    return usage.costUsd > maxCostUsd ? "cost_limit" : null;
   }
 
   /** The runner destroys the sandbox when its signal aborts. Don't wait for it for ever. */
@@ -264,6 +272,19 @@ class JobRun {
   }
 }
 
+/**
+ * Waits for a promise, or rejects with Stopped as soon as the signal aborts. Not Promise.race with
+ * one promise for the whole job: that would keep every step's result in memory until the end.
+ */
+function unlessStopped<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Stopped());
+    if (signal.aborted) onAbort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.finally(() => signal.removeEventListener("abort", onAbort)).then(resolve, reject);
+  });
+}
+
 const LIMIT_DETAILS = {
   time_limit: "The review reached its time limit.",
   turn_limit: "The review reached its turn limit.",
@@ -283,26 +304,33 @@ function describeRejection(check: Extract<SourceCheck, { ok: false }>): string {
 }
 
 function describeNotReviewed(items: readonly NotReviewed[]): string[] {
-  const pathsOf = (reason: NotReviewed["reason"]) =>
-    items.filter((item) => item.reason === reason).map(({ path }) => path);
-  return (
-    [
-      ["Not reviewed (submodules)", pathsOf("submodule")],
-      ["Not reviewed (stored in Git LFS)", pathsOf("lfs_pointer")],
-    ] as const
-  )
-    .filter(([, paths]) => paths.length > 0)
-    .map(([title, paths]) => list(title, paths));
+  const titles = {
+    submodule: "Not reviewed (submodules)",
+    lfs_pointer: "Not reviewed (stored in Git LFS)",
+  };
+  return Object.entries(titles).flatMap(([reason, title]) => {
+    const paths = items.filter((item) => item.reason === reason).map(({ path }) => path);
+    const lines: string[] = [];
+    for (let from = 0; from < paths.length; from += PATHS_PER_LINE) {
+      if (lines.length === MAX_NOT_REVIEWED_LINES) {
+        lines.push(`${title}: ${paths.length - from} more that are not listed here.`);
+        break;
+      }
+      lines.push(`${title}: ${quoted(paths.slice(from, from + PATHS_PER_LINE))}.`);
+    }
+    return lines;
+  });
+}
+
+function list(title: string, paths: readonly string[]): string {
+  const more = paths.length - MAX_MISMATCHES_SHOWN;
+  const shown = quoted(paths.slice(0, MAX_MISMATCHES_SHOWN));
+  return `${title}: ${shown}${more > 0 ? ` and ${more} more` : ""}.`;
 }
 
 /** JSON keeps a path's own line breaks and quotes from looking like our text. */
-function list(title: string, paths: readonly string[]): string {
-  const shown = paths
-    .slice(0, MAX_PATHS_SHOWN)
-    .map((path) => JSON.stringify(path.slice(0, MAX_PATH_LENGTH_SHOWN)));
-  const more = paths.length - shown.length;
-  return `${title}: ${shown.join(", ")}${more > 0 ? ` and ${more} more` : ""}.`;
-}
+const quoted = (paths: readonly string[]) =>
+  paths.map((path) => JSON.stringify(path.slice(0, MAX_PATH_LENGTH_SHOWN))).join(", ");
 
 /** Our own errors have safe messages. Others might not. */
 function messageOf(err: unknown): string {

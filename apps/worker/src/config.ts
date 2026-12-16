@@ -10,7 +10,7 @@ export class ConfigError extends Error {
 
 /**
  * What the worker must never hold (docs/plans/phase-3.md, "No production secrets"). With agent
- * jobs on, production refuses to start when one is set: the usual cause is an .env file shared
+ * jobs on, the worker refuses to start when one is set, except in development: the usual cause is an .env file shared
  * with the API.
  */
 export const FORBIDDEN_SECRETS = [
@@ -34,7 +34,8 @@ function parsedUrl(value: string): URL | null {
 }
 
 const jobsSchema = z.object({
-  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  // Required, because the checks below depend on it.
+  NODE_ENV: z.enum(["development", "test", "production"]),
   WORKER_API_TOKEN: z
     .string()
     .regex(/^[\x21-\x7e]{32,}$/, "must be at least 32 printable ASCII characters without spaces"),
@@ -63,12 +64,12 @@ export function loadJobsConfig(env: NodeJS.ProcessEnv): JobsConfig | null {
   const issues = result.success
     ? []
     : result.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`);
-  if (env.NODE_ENV === "production") {
+  if (env.NODE_ENV !== "development" && env.NODE_ENV !== "test") {
     for (const key of FORBIDDEN_SECRETS) {
       if (env[key]) issues.push(`${key}: the worker must not have it`);
     }
     if (parsedUrl(env.REDIS_URL ?? "")?.password === "") {
-      issues.push("REDIS_URL: must include a password in production");
+      issues.push("REDIS_URL: must include a password outside development");
     }
   }
   if (!result.success || issues.length > 0) throw new ConfigError(issues);

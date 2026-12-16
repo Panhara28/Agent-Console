@@ -45,11 +45,9 @@ export async function checkSource(
       missing.push(path);
       continue;
     }
-    const content =
-      found === "link"
-        ? await readlink(join(root, path), "buffer")
-        : await readFile(join(root, path));
-    if (found !== kind || !matches(content, sha, kind)) {
+    // Only what should be there is opened: reading a FIFO, for example, would never end.
+    const content = found === kind ? await original(join(root, path), sha, kind) : null;
+    if (content === null) {
       changed.push(path);
       continue;
     }
@@ -82,25 +80,37 @@ export function blobHash(content: Buffer): string {
 }
 
 /**
+ * The content as it is in the commit, or null if it doesn't have GitHub's hash.
+ *
  * Git changes honest files too when it builds an archive: `eol=crlf` rewrites line endings, and
  * `ident` fills in `$Id$`. Exactly those two changes are undone. The result must still have
  * GitHub's hash, so nothing can hide behind them.
  */
-function matches(content: Buffer, sha: string, kind: "file" | "link"): boolean {
-  if (blobHash(content) === sha) return true;
-  if (kind === "link") return false;
+async function original(path: string, sha: string, kind: "file" | "link"): Promise<Buffer | null> {
+  const content = kind === "link" ? await readlink(path, "buffer") : await readFile(path);
+  if (blobHash(content) === sha) return content;
+  if (kind === "link") return null;
   // latin1 keeps every byte as it is.
   const text = content.toString("latin1");
   const withoutId = text.replaceAll(`$Id: ${sha} $`, "$Id$");
-  return [withoutId, text.replaceAll("\r\n", "\n"), withoutId.replaceAll("\r\n", "\n")].some(
-    (candidate) => blobHash(Buffer.from(candidate, "latin1")) === sha,
-  );
+  for (const candidate of [
+    withoutId,
+    text.replaceAll("\r\n", "\n"),
+    withoutId.replaceAll("\r\n", "\n"),
+  ]) {
+    const undone = Buffer.from(candidate, "latin1");
+    if (blobHash(undone) === sha) return undone;
+  }
+  return null;
 }
 
+// As git-lfs reads them (lfs/pointer.go): only the start of the file counts, spaces around it
+// don't, two older addresses still work, and "ext-" lines may come first.
+const LFS_POINTER_BYTES = 1_024;
 const LFS_POINTER =
-  /^version https:\/\/git-lfs\.github\.com\/spec\/v1\n(?:[a-z0-9.-]+ .+\n)*oid sha256:[0-9a-f]{64}\n/;
+  /^(?:(?:ext-\S+ .*)?\r?\n)*version (?:https:\/\/git-lfs\.github\.com\/spec\/v1|https:\/\/hawser\.github\.com\/spec\/v1|http:\/\/git-media\.io\/v\/2)\r?\n/;
 
 /** Git LFS stores this small text in the commit, and the real content somewhere else. */
 function isLfsPointer(content: Buffer): boolean {
-  return content.length < 1_024 && LFS_POINTER.test(content.toString("latin1"));
+  return LFS_POINTER.test(content.toString("latin1", 0, LFS_POINTER_BYTES).trimStart());
 }

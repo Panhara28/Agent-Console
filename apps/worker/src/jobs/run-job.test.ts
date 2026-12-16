@@ -1,3 +1,5 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import type { JobEvent, JobUsage, SourceTokenResponse } from "@agent-console/shared";
 import {
   type AgentEvent,
@@ -35,9 +37,13 @@ const untilAborted = (signal: AbortSignal) =>
   new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
 
 type Run = (request: AgentRequest) => AsyncGenerator<AgentEvent, AgentResult, void>;
+const checked: AgentEvent = {
+  type: "source_checked",
+  check: { ok: true, files: 1, notReviewed: [] },
+};
 const returns = (result: AgentResult): Run =>
-  // eslint-disable-next-line require-yield
   async function* () {
+    if (result.outcome !== "source_rejected") yield checked;
     return result;
   };
 
@@ -187,6 +193,70 @@ describe("runJob", () => {
     await job.done();
     expect(job.end()).toMatchObject({ outcome: "failed", ...expected });
     expect(job.events.some(({ type }) => type === "finding")).toBe(false);
+  });
+
+  it.each<[string, Partial<JobUsage>, string]>([
+    ["turns", { turns: 4 }, "turn_limit"],
+    ["cost", { costUsd: 5.01 }, "cost_limit"],
+  ])("fails a review that ended over its limit: %s", async (_name, over, reason) => {
+    const text = answer({ findings: [finding] });
+    const total = { ...usage, ...over };
+    const job = setup({ run: returns({ outcome: "completed", text, usage: total }) });
+    await job.done();
+    expect(job.end()).toMatchObject({ outcome: "failed", reason, usage: total });
+  });
+
+  it("never accepts a review whose source wasn't checked", async () => {
+    const job = setup({
+      // eslint-disable-next-line require-yield
+      run: async function* () {
+        return { outcome: "completed", text: answer({ findings: [] }), usage };
+      },
+    });
+    await job.done();
+    expect(job.end()).toMatchObject({ outcome: "failed", reason: "sandbox_error" });
+  });
+
+  it("names everything that wasn't reviewed, over several lines", async () => {
+    const notReviewed = Array.from({ length: 1_300 }, (_, i) => ({
+      path: `lib/${i}`,
+      reason: "submodule" as const,
+    }));
+    const job = setup({
+      run: async function* () {
+        yield { type: "source_checked", check: { ok: true, files: 1, notReviewed } };
+        return { outcome: "completed", text: answer({ findings: [] }), usage };
+      },
+    });
+    await job.done();
+    const lines = job.logs().filter((text) => text.startsWith("Not reviewed"));
+    expect(lines).toHaveLength(51);
+    expect(lines.join()).toContain('"lib/1249"');
+    expect(lines.at(-1)).toBe("Not reviewed (submodules): 50 more that are not listed here.");
+  });
+
+  it("doesn't keep what the agent said in memory", async () => {
+    setFlagsFromString("--expose-gc");
+    const collectGarbage = runInNewContext("gc") as () => void;
+    const past: WeakRef<AgentEvent>[] = [];
+    let alive = Infinity;
+    const job = setup({
+      run: async function* () {
+        yield checked;
+        for (let i = 0; i < 500; i += 1) {
+          const event: AgentEvent = { type: "usage", usage };
+          past.push(new WeakRef(event));
+          yield event;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        collectGarbage();
+        alive = past.filter((event) => event.deref() !== undefined).length;
+        return { outcome: "completed", text: answer({ findings: [] }), usage };
+      },
+    });
+    await job.done();
+    expect(job.end()).toMatchObject({ outcome: "succeeded" });
+    expect(alive).toBeLessThan(10);
   });
 
   it("names the first few files that don't match", async () => {

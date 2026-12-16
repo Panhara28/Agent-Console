@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type FixtureFiles, gitFixture, withUnpacked } from "../../test/git-fixture.js";
@@ -37,6 +38,32 @@ const bad = (over: Partial<Extract<SourceCheck, { ok: false }>>) => ({
 });
 
 describe("checkSource", () => {
+  it.each<[string, FixtureFiles]>([
+    ["with CRLF line endings", { ".gitattributes": "p text eol=crlf\n", p: LFS_POINTER }],
+    ["with CRLF in the commit", { p: LFS_POINTER.replaceAll("\n", "\r\n") }],
+    ["with spaces around it", { p: `\n  ${LFS_POINTER}${" ".repeat(5_000)}` }],
+    ["with an extension first", { p: `ext-0-x sha256:${"b".repeat(64)}\n${LFS_POINTER}` }],
+    ["with an old address", { p: LFS_POINTER.replace("git-lfs", "hawser") }],
+    [
+      "with the oldest address",
+      { p: LFS_POINTER.replace("https://git-lfs.github.com/spec/v1", "http://git-media.io/v/2") },
+    ],
+  ])("recognises a Git LFS pointer %s", async (_name, files) => {
+    await expect(check(files)).resolves.toMatchObject({
+      ok: true,
+      notReviewed: [{ path: "p", reason: "lfs_pointer" }],
+    });
+  });
+
+  it("never opens something that should be a file but isn't", async () => {
+    await expect(
+      check({ a: "x" }, async (root) => {
+        await rm(join(root, "a"));
+        execFileSync("mkfifo", [join(root, "a")]);
+      }),
+    ).resolves.toEqual(bad({ changed: ["a"] }));
+  });
+
   it("hashes like git", () => {
     expect(blobHash(Buffer.from("hello\n"))).toBe("ce013625030ba8dba906f756967f9e9ca394464a");
   });
