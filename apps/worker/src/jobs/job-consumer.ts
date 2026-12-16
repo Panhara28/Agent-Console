@@ -11,6 +11,8 @@ export interface JobConsumerOptions {
   queueName?: string;
 }
 
+const WARN_EVERY_MS = 60_000;
+
 /** Takes job ids from BullMQ, one at a time. */
 export class JobConsumer {
   private readonly client: Redis;
@@ -19,7 +21,13 @@ export class JobConsumer {
   constructor({ redisUrl, handle, log, queueName = JOB_QUEUE_NAME }: JobConsumerOptions) {
     // BullMQ requires null here: it waits for Redis to come back instead of failing.
     this.client = new Redis(redisUrl, { maxRetriesPerRequest: null });
-    const connectionFailed = () => log("warn", "the job queue's Redis connection failed");
+    let lastWarning = 0;
+    const connectionFailed = () => {
+      // BullMQ and Redis report every attempt to reconnect.
+      if (Date.now() - lastWarning < WARN_EVERY_MS) return;
+      lastWarning = Date.now();
+      log("warn", "the job queue's Redis connection failed");
+    };
     this.client.on("error", connectionFailed);
     this.worker = new Worker(
       queueName,
