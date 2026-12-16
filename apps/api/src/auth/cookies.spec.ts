@@ -6,6 +6,7 @@ function fakeResponse() {
   const res: HttpResponse = {
     cookie: (name, value, options) => cookies.push([name, value, options]),
     setHeader: () => undefined,
+    status: () => undefined,
   };
   return { res, cookies };
 }

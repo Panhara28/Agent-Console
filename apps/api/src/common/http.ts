@@ -44,6 +44,7 @@ export interface HttpCookieOptions {
 export interface HttpResponse {
   cookie(name: string, value: string, options: HttpCookieOptions): unknown;
   setHeader(name: string, value: string): unknown;
+  status(code: number): unknown;
 }
 
 /** Client details recorded with sessions and audit rows. */
