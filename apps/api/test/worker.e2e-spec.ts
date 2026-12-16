@@ -12,6 +12,7 @@ import { readRecording, type Recording, replayRunner } from "../../worker/test/r
 import { JobConsumer } from "../../worker/src/jobs/job-consumer";
 import { startWorker } from "../../worker/src/worker";
 import { PrismaService } from "../src/prisma/prisma.service";
+import { openStream } from "./event-stream";
 import { FakeGitHub, json } from "./fake-github";
 import {
   clearRedisPrefix,
@@ -171,6 +172,22 @@ describe("security review: API, queue and worker (e2e)", () => {
       turns: 5,
       rawResult: null,
     });
+  });
+
+  it("shows a viewer the review live", async () => {
+    const { runId, jobId, cookie } = await requestRun();
+    const stream = await openStream(app, runId, { Cookie: cookie });
+    worker = start(replay("review-success"));
+    await stream.ended;
+    const messages = stream.messages.map(({ message }) => message);
+    expect(messages[0]).toMatchObject({ type: "run", run: { status: "queued" } });
+    expect(messages.at(-1)).toMatchObject({ type: "run", run: { status: "succeeded" } });
+    expect(
+      messages.flatMap((message) => (message.type === "log" ? [message.payload.text] : [])),
+    ).toEqual(await logTexts(jobId));
+    expect(messages.filter((message) => message.type === "finding")).toHaveLength(
+      (await findings(runId, cookie)).length,
+    );
   });
 
   it("uses one token for this job, not for the download itself, and gives it back", async () => {
