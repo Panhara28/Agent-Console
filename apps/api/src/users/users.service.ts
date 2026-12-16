@@ -18,6 +18,7 @@ import { PasswordService } from "../auth/password.service";
 import type { ClientInfo } from "../common/http";
 import { retryOnWriteConflict } from "../common/write-conflict";
 import { Prisma } from "../generated/prisma/client";
+import { JobsService } from "../jobs/jobs.service";
 import { PrismaService } from "../prisma/prisma.service";
 import {
   assertActorIsActiveAdmin,
@@ -61,6 +62,7 @@ export class UsersService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly passwords: PasswordService,
+    private readonly jobs: JobsService,
   ) {}
 
   /**
@@ -185,6 +187,9 @@ export class UsersService {
    * refresh tokens stop working at once and enabling later doesn't bring them back. Nobody can
    * disable themselves (403). Runs under the active-admin lock (409 for the last active admin).
    * Already disabled is a 200 with no audit row.
+   *
+   * Reviews the user had queued are cancelled afterwards, outside the transaction: a busy job must
+   * not delay the commit or undo it. A review that is already running goes on.
    */
   async disable(
     id: string,
@@ -193,7 +198,7 @@ export class UsersService {
     now = new Date(),
   ): Promise<UserSummary> {
     if (id === actorId) throw new ForbiddenException("You can't disable your own account");
-    return retryOnWriteConflict(() =>
+    const user = await retryOnWriteConflict(() =>
       this.prisma.$transaction(async (tx) => {
         const target = await lockForAdminChange(tx, actorId, id, isActiveAdmin);
         if (target.disabledAt !== null) {
@@ -220,6 +225,8 @@ export class UsersService {
         return toUserSummary(updated);
       }),
     );
+    await this.jobs.cancelQueuedOf(id);
+    return user;
   }
 
   /**

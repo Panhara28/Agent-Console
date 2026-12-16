@@ -17,6 +17,6 @@ import { JobsService } from "./jobs.service";
     { provide: JOB_QUEUE_OPTIONS, useValue: DEFAULT_JOB_QUEUE_OPTIONS },
     { provide: SWEEP_INTERVAL_MS, useValue: DEFAULT_SWEEP_INTERVAL_MS },
   ],
-  exports: [JobDispatcher],
+  exports: [JobDispatcher, JobsService],
 })
 export class JobsModule {}

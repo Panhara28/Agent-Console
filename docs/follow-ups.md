@@ -138,9 +138,17 @@ A human changes these in the env example file (the agent can't edit it):
 - [ ] Add an empty `WORKER_API_TOKEN=` to the env example file, with a comment: api and worker only; at least 32 characters; empty turns agent jobs off.
 - [ ] Block `/internal/` at the reverse proxy before the 3b API is deployed (`docs/deploy-notes.md`).
 - [ ] **Before 3e:** prune old `JobEvent` rows and `Job.rawResult`: nothing deletes them yet. One job can store up to `MAX_JOB_EVENTS` (5,000) events.
-- [ ] **Decide: queued reviews of a disabled user.** They still start today (at most three). Failing them needs a new `FailureReason` value, which is a schema change (3b security review #5).
-- [ ] 3c: the worker cuts `rawResult` with `jsonBytes` to `MAX_RAW_RESULT_BYTES`, and stops sending logs before `MAX_JOB_EVENTS`. The prompt asks for at most `MAX_FINDINGS_PER_JOB` (200) findings, most severe first.
+- [ ] **Decide: queued reviews of a user who loses the operator role.** They still start (at most three); only a disabled user's are cancelled.
+- [x] **Queued reviews of a disabled user** are cancelled (`user_disabled`; 3b security review #5). A review that is already running goes on.
+- [x] 3c: the worker cuts `rawResult` with `jsonBytes` to `MAX_RAW_RESULT_BYTES`, and stops sending logs before `MAX_JOB_EVENTS`.
+- [x] Add `WORKER_API_URL=http://localhost:4000` to the env example file, with a comment: worker only; the API's origin, without a path.
+- [ ] 3e: the prompt asks for at most `MAX_FINDINGS_PER_JOB` (200) findings, most severe first, in one fenced `json` block that matches `ReviewResultSchema`.
+- [ ] 3e: replace the handwritten stream-json fixtures (`apps/worker/test/fixtures`) with recordings of the pinned CLI, or confirm that they match.
+- [ ] 3e: decide whether a subagent's calls should count towards the 60-turn limit. The worker counts them, because the CLI doesn't, so a review that uses subagents a lot reaches the limit sooner.
+- [ ] Before jobs are turned on: `stop_grace_period: 60s` and `NODE_ENV: production` for the worker in `deploy/docker-compose.yml` (`docs/deploy-notes.md`).
+- [ ] 3e: list the Redis commands and keys the worker's restricted user needs, and test with that user.
 - [ ] 3d: the live stream must not present the findings of an unfinished or failed job as results: `JobEvent` holds them too.
+- [ ] 3e: a daily budget per repository, enforced by the gateway ($30 in the unused `AGENT_DAILY_BUDGET_USD_PER_REPO` setting, removed 2026-12-16). Today only the limit per job exists.
 - [ ] 3e: take the cost from the gateway. Until then `costUsd` is what the worker reports, and 0 for a job the API ended.
 - [ ] **`Idempotency-Key` on `POST /users`.** Left out on purpose: hashing the body would store a fast, crackable hash of the initial password. A retried create still answers 409 "email taken" for a user that was in fact created. It needs a keyed hash (HMAC with a server secret) or a hash that leaves the password out.
 - [ ] Phase 4 web: generate the key when the user submits, and reuse it when retrying after a 503 or a 409 `idempotency_in_flight` (honouring `Retry-After`), a 504 or a network error.

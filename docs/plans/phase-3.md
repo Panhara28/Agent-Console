@@ -232,6 +232,17 @@ From the 3a security review:
 3. `AgentRunner`, stream parser and result parser; the replay runner lives under `test/` only.
 4. Limits and failure paths; the end-to-end test.
 
+Built as follows, where the plan left it open:
+
+- The worker keeps the tarball in memory (at most 100 MB, one job at a time) and revokes the token before the agent starts.
+- The file check (`check-source.ts`) is written and tested now, and moves into the sandbox image in 3e. It also fails on a file that isn't on GitHub's list.
+- Honest repositories that fail the check, because only the two approved changes are undone: files with mixed line endings under `eol=crlf`, files with `working-tree-encoding`, and repositories that turn on GitHub's "include Git LFS objects in archives".
+- The runner gets no prompt, tools or flags, only the job type and limits. The broker chooses the rest.
+- The worker counts subagents' calls as turns and stops the job past the limit. It can't stop at the cost limit by itself, because the CLI reports the cost only at the end. The CLI's own budget and the gateway (3e) do that.
+- `ioredis` became a direct dependency of the worker (approved 2026-12-16): BullMQ needs it to connect. It is the version the API already uses.
+- `FailureReason` has a new value, `user_disabled` (approved 2026-12-16): disabling a user cancels the reviews they have queued, and a start checks the user again.
+- `main.ts` has no runner yet, so a deployed worker takes no jobs, even with a token.
+
 ### PR 3d: live events
 
 1. `GET /runs/:id/events` with `Last-Event-ID`.

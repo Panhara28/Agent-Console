@@ -138,7 +138,7 @@ All of these need an admin session except `POST /auth/password`, which any signe
 | `GET /users`              | Lists users, oldest first. Query: `cursor` (a user id), `limit` (1 to 100, default 50), `role`, `status` (`active` or `disabled`). Returns `{ items, nextCursor }`.                                              |
 | `POST /users`             | Creates a user: `{ email, role, password }`. The admin sets the initial password and hands it over outside the app; the user must change it on first login (see below). 409 if the email exists in any spelling. |
 | `PATCH /users/:id/role`   | Changes a role: `{ role }`. Applies on the user's next request (no new login needed). Your own role: 403.                                                                                                        |
-| `POST /users/:id/disable` | Disables an account and revokes all its sessions at once. Yourself: 403. Body `{}`.                                                                                                                              |
+| `POST /users/:id/disable` | Disables an account, revokes all its sessions at once and cancels its queued reviews. Yourself: 403. Body `{}`.                                                                                                  |
 | `POST /users/:id/enable`  | Re-enables an account. The user must log in again; old sessions stay revoked. Body `{}`.                                                                                                                         |
 | `POST /auth/password`     | Changes your own password: `{ currentPassword, newPassword }`. 5 attempts per 15 minutes (429 with `Retry-After`). A wrong current password is 403. Revokes all your sessions and sets new cookies (204).        |
 
@@ -186,9 +186,20 @@ If the database is busy (a row lock held for more than 3 s, an expired transacti
 | `GET /runs/:id/findings`                  | any signed-in user        | Query: `cursor`, `limit`, `severity`, `status`. The text is untrusted model output: show it as plain text only. |
 
 - Limits (`apps/api/src/jobs/job-policy.ts`): one active review per repository (409 `review_already_active`); three active per user and ten started per hour (429 `review_limit_reached`).
-- `WORKER_API_TOKEN` (at least 32 characters) is shared by the API and the worker. Without it agent jobs are off: starting a review answers 503. Nothing runs the jobs until the worker arrives in PR 3c.
+- `WORKER_API_TOKEN` (at least 32 characters) is shared by the API and the worker. Without it agent jobs are off: starting a review answers 503. The worker takes no jobs either until the sandbox exists (PR 3e), so leave it empty until then.
 - A job row commits first and its id goes to BullMQ afterwards. Every 30 seconds a sweeper in the API adds jobs the queue missed, fails jobs whose worker stopped reporting or that no worker started within two hours, and deletes expired idempotency keys.
 - `/internal/jobs/:id/start`, `/source-token` and `/events` are for the worker only (`@WorkerOnly()`, a bearer token). They never look at a session, and the reverse proxy must block `/internal/`.
+
+**What the worker does** (`apps/worker`), one job at a time:
+
+1. Takes a job id from the queue and starts the job, which gives it a lease. Every report renews the lease.
+2. Gets a GitHub token for this one repository, reads the commit's file list, downloads the source as a tarball and revokes the token. It follows one redirect, only to `codeload.github.com`, without the `Authorization` header. It never unpacks the source or runs git.
+3. Hands the source to an `AgentRunner`. Its sandbox unpacks the source, compares every path and blob hash with GitHub's list, then runs the agent. Today only tests have a runner, which replays stored output.
+4. Accepts exactly one JSON block with findings. Anything else fails the job and keeps the raw answer. A job also fails at its turn, cost or time limit, or when the source doesn't match the list.
+
+- Worker settings: `WORKER_API_TOKEN` (empty: jobs are off), `WORKER_API_URL` (the API's origin on the private network, such as `http://api:4000`) and `REDIS_URL`. With jobs on, `NODE_ENV` is required too, and except in development and tests the worker refuses to start if its environment has a database, GitHub App, webhook or Anthropic secret.
+- Submodules and Git LFS content can't be reviewed. The run's log names them.
+- `apps/api/test/worker.e2e-spec.ts` runs a review through the API, queue and worker.
 
 ### Pull requests from forks
 

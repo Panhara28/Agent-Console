@@ -126,7 +126,23 @@ Adds the tables `Run`, `Job`, `JobEvent` and `Finding`, and a nullable `runId` o
 
 Rolling back the app needs no down migration: older code ignores the new tables and column.
 
+The later migration `user_disabled_reason` only adds a value to `Job.failureReason`. It needs no new grants. Run it before the new API. Before rolling back the API, a human must replace the new value, because older code answers an error for every page of `GET /runs` that contains it:
+
+```sql
+UPDATE `Job` SET `failureReason` = 'repository_disabled' WHERE `failureReason` = 'user_disabled';
+```
+
+The audit log keeps the real reason. The enum value itself can stay.
+
 **Configuration.** Leave `WORKER_API_TOKEN` empty until the sandbox is approved (PR 3e): empty turns agent jobs off. Later, generate it with `openssl rand -hex 32` and give it only to `api` and `worker`. The API accepts one value at a time, so a change interrupts running jobs: wait until none is running.
+
+The worker also needs `WORKER_API_URL`, the API's origin on the private network (`http://api:4000` in Compose), `REDIS_URL` with its own restricted Redis user, and `NODE_ENV=production`. Give it nothing else: with jobs on, it refuses to start if its environment has a database, GitHub App, webhook or Anthropic secret. Today every service shares one environment file, so split it first (see `docs/follow-ups.md`).
+
+Job limits (turns, cost, time, concurrency) are set in code (apps/api/src/jobs/job-policy.ts and the worker), not in env. Each worker process runs one job at a time.
+
+**Network.** The worker needs the API, Redis, `api.github.com` and `codeload.github.com`, and nothing else.
+
+**Stopping the worker** ends its current job, which is reported as failed. Set `stop_grace_period: 60s` for the worker before jobs are turned on. With Docker's default of 10 seconds, a worker that is waiting for a source token can be killed before it revokes it, and the token then stays valid for up to an hour. If the worker is killed, the API fails the job when its lease runs out, after at most 2 minutes.
 
 **Redis.** BullMQ needs `maxmemory-policy noeviction`. Losing Redis loses no jobs, because the `Job` table is the source of truth.
 

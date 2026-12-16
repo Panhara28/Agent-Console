@@ -93,7 +93,8 @@ type Outcome =
 
 /**
  * Every change of a job's state. All of them lock the repository, then the job, so a disabled
- * repository can't start or continue a job, and two workers can't both hold one.
+ * repository can't start or continue a job, and two workers can't both hold one. A start locks the
+ * user who requested the job first, so a disabled user's job can't begin.
  */
 @Injectable()
 export class JobsService {
@@ -107,46 +108,54 @@ export class JobsService {
 
   /** Moves a queued job to running and gives the caller its lease. Only one start can succeed. */
   async start(jobId: string, client: ClientInfo, now = new Date()): Promise<StartJobResponse> {
-    const started = await this.withJob(jobId, async (tx, job) => {
-      if (job.status !== "queued") return null;
-      if (job.run.repository.disabledAt !== null) {
-        await this.finish(tx, job, { status: "failed", reason: "repository_disabled" }, now);
-        return null;
-      }
-      const leaseId = randomUUID();
-      const leaseExpiresAt = leaseEnd(now, now, job.timeLimitSeconds);
-      await tx.job.update({
-        where: { id: job.id },
-        data: { status: "running", leaseId, leaseExpiresAt, startedAt: now },
-        select: { id: true },
-      });
-      await tx.run.update({
-        where: { id: job.runId },
-        data: { status: "running", startedAt: now },
-        select: { id: true },
-      });
-      await this.audit.record(
-        {
-          actor: { type: "agent", id: job.id },
-          action: "job.started",
-          target: { type: "run", id: job.runId },
-          ...client,
-        },
-        tx,
-      );
-      return {
-        jobId: job.id,
-        runId: job.runId,
-        type: job.type,
-        leaseId,
-        leaseExpiresAt: leaseExpiresAt.toISOString(),
-        limits: {
-          maxTurns: job.maxTurns,
-          maxCostUsd: job.maxCostUsd.toNumber(),
-          timeLimitSeconds: job.timeLimitSeconds,
-        },
-      };
-    });
+    const started = await this.withJob(
+      jobId,
+      async (tx, job, requesterDisabled) => {
+        if (job.status !== "queued") return null;
+        if (requesterDisabled) {
+          await this.finish(tx, job, { status: "failed", reason: "user_disabled" }, now);
+          return null;
+        }
+        if (job.run.repository.disabledAt !== null) {
+          await this.finish(tx, job, { status: "failed", reason: "repository_disabled" }, now);
+          return null;
+        }
+        const leaseId = randomUUID();
+        const leaseExpiresAt = leaseEnd(now, now, job.timeLimitSeconds);
+        await tx.job.update({
+          where: { id: job.id },
+          data: { status: "running", leaseId, leaseExpiresAt, startedAt: now },
+          select: { id: true },
+        });
+        await tx.run.update({
+          where: { id: job.runId },
+          data: { status: "running", startedAt: now },
+          select: { id: true },
+        });
+        await this.audit.record(
+          {
+            actor: { type: "agent", id: job.id },
+            action: "job.started",
+            target: { type: "run", id: job.runId },
+            ...client,
+          },
+          tx,
+        );
+        return {
+          jobId: job.id,
+          runId: job.runId,
+          type: job.type,
+          leaseId,
+          leaseExpiresAt: leaseExpiresAt.toISOString(),
+          limits: {
+            maxTurns: job.maxTurns,
+            maxCostUsd: job.maxCostUsd.toNumber(),
+            timeLimitSeconds: job.timeLimitSeconds,
+          },
+        };
+      },
+      true,
+    );
     if (!started) throw conflict("job_not_startable");
     return started;
   }
@@ -274,10 +283,41 @@ export class JobsService {
     return result;
   }
 
-  /** For the sweeper. Fails the job if `isDue` still holds under its lock. */
+  /**
+   * Fails the reviews a user requested that no worker has started. Call it after the user was
+   * disabled: `start` checks that too, so a review missed here still can't begin. Never rejects.
+   */
+  async cancelQueuedOf(userId: string, now = new Date()): Promise<void> {
+    // The class name only: database errors can quote values.
+    const nameOf = (err: unknown) => (err instanceof Error ? err.name : "unknown");
+    let queued: { id: string }[];
+    try {
+      queued = await this.prisma.job.findMany({
+        where: {
+          status: "queued",
+          // Nothing to do for a user who was enabled again meanwhile.
+          run: { startedById: userId, startedBy: { disabledAt: { not: null } } },
+        },
+        select: { id: true },
+      });
+    } catch (err) {
+      this.logger.error(`Finding the queued reviews of user ${userId} failed (${nameOf(err)})`);
+      return;
+    }
+    for (const { id } of queued) {
+      try {
+        await this.failIfDue(id, "user_disabled", (job) => job.status === "queued", now);
+      } catch (err) {
+        // One busy job must not keep the others.
+        this.logger.error(`Cancelling job ${id} of a disabled user failed (${nameOf(err)})`);
+      }
+    }
+  }
+
+  /** Ends a job that isn't the worker's to end, if `isDue` still holds under its lock. */
   async failIfDue(
     jobId: string,
-    reason: "lease_expired" | "not_started",
+    reason: "lease_expired" | "not_started" | "user_disabled",
     isDue: (job: Pick<LockedJob, "status" | "leaseExpiresAt" | "createdAt">) => boolean,
     now: Date,
   ): Promise<boolean> {
@@ -289,25 +329,36 @@ export class JobsService {
   }
 
   /**
-   * Runs a change under the job's locks: the repository, then the job. Nothing may read before
-   * them: InnoDB fixes what a transaction sees at its first plain read, so an earlier one (even a
-   * subquery of the locking statement) could show a job as queued after another worker started it.
+   * Runs a change under the job's locks: the repository, then the job. With `lockRequester`, the
+   * user who requested it comes first. Nothing may read before them: InnoDB fixes what a
+   * transaction sees at its first plain read, so an earlier one (even a subquery of the locking
+   * statement) could show a job as queued after another worker started it.
    */
-  private async withJob<T>(jobId: string, run: (tx: Tx, job: LockedJob) => Promise<T>): Promise<T> {
-    // Outside the transaction, and safe there: a job never moves to another repository.
+  private async withJob<T>(
+    jobId: string,
+    run: (tx: Tx, job: LockedJob, requesterDisabled: boolean) => Promise<T>,
+    /** Only a start needs it. Otherwise the user's row stays free, and nobody looks at it. */
+    lockRequester = false,
+  ): Promise<T> {
+    // Outside the transaction, and safe there: a job never moves to another user or repository.
     const found = await this.prisma.job.findUnique({
       where: { id: jobId },
-      select: { run: { select: { repositoryId: true } } },
+      select: { run: { select: { repositoryId: true, startedById: true } } },
     });
     if (!found) throw new NotFoundException("Job not found");
     return retryOnWriteConflict(() =>
       this.prisma.$transaction(async (tx) => {
+        const [requester] = lockRequester
+          ? await tx.$queryRaw<{ disabledAt: Date | null }[]>`
+              SELECT disabledAt FROM \`User\` WHERE id = ${found.run.startedById} FOR SHARE`
+          : [];
         await tx.$queryRaw`
           SELECT id FROM \`Repository\` WHERE id = ${found.run.repositoryId} FOR SHARE`;
         await tx.$queryRaw`SELECT id FROM \`Job\` WHERE id = ${jobId} FOR UPDATE`;
         return run(
           tx,
           await tx.job.findUniqueOrThrow({ where: { id: jobId }, select: JOB_SELECT }),
+          requester !== undefined && requester.disabledAt !== null,
         );
       }),
     );
