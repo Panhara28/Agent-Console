@@ -87,7 +87,7 @@ Done in Phase 1b (see `docs/plans/phase-1b.md`):
 A human adds these to the env example file (the agent can't edit it):
 
 - [x] `GITHUB_WEBHOOK_SECRET=` with a comment: api only; at least 32 characters in production (`openssl rand -hex 32`); empty turns webhooks off outside production.
-- [ ] For 2b: replace the old `GITHUB_APP_ID=000000` and `GITHUB_APP_PRIVATE_KEY_PATH` lines with empty `GITHUB_APP_ID=`, `GITHUB_APP_SLUG=` and `GITHUB_APP_PRIVATE_KEY_BASE64=` (api only; all three or none; base64 of the whole PEM file on one line). With the old lines the API refuses to start.
+- [x] For 2b: replace the old `GITHUB_APP_ID=000000` and `GITHUB_APP_PRIVATE_KEY_PATH` lines with empty `GITHUB_APP_ID=`, `GITHUB_APP_SLUG=` and `GITHUB_APP_PRIVATE_KEY_BASE64=` (api only; all three or none; base64 of the whole PEM file on one line). With the old lines the API refuses to start. (Done by a human in 2ef8cd2, merged with #15.)
 
 Between 2a and 2b, on its own `chore/` branch:
 
