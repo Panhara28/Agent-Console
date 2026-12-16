@@ -14,8 +14,12 @@ export interface IdempotentRequest {
   /** The route template, such as "/repositories/:id/security-reviews". Never the URL. */
   route: string;
   key: string;
-  /** Validated input. Only its hash is stored, but never pass a secret: see IdempotencyKey. */
-  params: unknown;
+  /**
+   * Every parameter in `route`, validated; {} when it has none. Keys are scoped to the template, so
+   * a missing one would replay the answer for another resource (refused at runtime too).
+   */
+  params: Record<string, string>;
+  /** The validated body. Only a hash is stored, but never pass a secret: see IdempotencyKey. */
   body: unknown;
 }
 
@@ -34,6 +38,16 @@ export interface IdempotentSteps<T> {
   authorize: (tx: Prisma.TransactionClient) => Promise<void>;
   /** The change and its audit row, all through `tx`. Can run again after a deadlock. */
   apply: (tx: Prisma.TransactionClient) => Promise<IdempotentResponse<T>>;
+}
+
+function assertParamsMatchRoute(route: string, params: Record<string, string>): void {
+  const expected = [...route.matchAll(/:([A-Za-z0-9_]+)/g)].map((match) => match[1]).sort();
+  const given = Object.keys(params)
+    .filter((name) => params[name] !== undefined)
+    .sort();
+  if (JSON.stringify(expected) !== JSON.stringify(given)) {
+    throw new Error(`Idempotent request parameters don't match the route ${route}`);
+  }
 }
 
 /** Another committed request holds this key. Its own class, so no other P2002 is mistaken for it. */
@@ -57,6 +71,7 @@ export class IdempotencyService {
   ): Promise<IdempotentResponse<T>> {
     const { userId, method, route, key } = request;
     const id = { userId, method, route, key };
+    assertParamsMatchRoute(route, request.params);
     const requestHash = hashRequest({ params: request.params, body: request.body });
 
     for (let attempt = 1; ; attempt++) {

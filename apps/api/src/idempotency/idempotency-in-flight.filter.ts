@@ -14,6 +14,11 @@ export class IdempotencyInFlightFilter implements ExceptionFilter<IdempotencyInF
   catch(err: IdempotencyInFlightException, host: ArgumentsHost): void {
     const response: unknown = host.switchToHttp().getResponse();
     const adapter = this.adapterHost.httpAdapter;
+    if (adapter.isHeadersSent(response)) {
+      // As DatabaseBusyFilter does: a response already under way can only be ended.
+      adapter.end(response);
+      return;
+    }
     adapter.setHeader(response, "Retry-After", String(IDEMPOTENCY_RETRY_AFTER_SECONDS));
     adapter.reply(response, err.getResponse(), err.getStatus());
   }

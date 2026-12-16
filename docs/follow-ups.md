@@ -132,7 +132,8 @@ A human changes these in the env example file (the agent can't edit it):
 - [ ] `TOKEN_ENCRYPTION_KEY`: use an empty value. The placeholder isn't a valid key (`docs/plans/phase-3.md`).
 
 - [x] **`Idempotency-Key` support** (PR 3a): the table, the service and the header, as designed in `docs/plans/phase-3.md`. The first endpoint that requires it is the security review start in 3b.
-- [ ] **Prune expired `IdempotencyKey` rows** (3b, with the queue sweeper; `expiresAt` is indexed). Until then rows only go away when the same key is used again after it expired.
+- [ ] **Correct the agent files before 3c (needs a human's approval):** `.claude/agents/developer.md` and `.claude/agents/security-reviewer.md` still say the sandbox may hold the Claude OAuth token and a GitHub token. The approved design allows only a per-job gateway credential.
+- [ ] **Prune expired `IdempotencyKey` rows** (3b, with the queue sweeper, in small batches by id; `expiresAt` is indexed). Until then rows only go away when the same key is used again after it expired.
 - [ ] **`Idempotency-Key` on `POST /users`.** Left out on purpose: hashing the body would store a fast, crackable hash of the initial password. A retried create still answers 409 "email taken" for a user that was in fact created. It needs a keyed hash (HMAC with a server secret) or a hash that leaves the password out.
 - [ ] Phase 4 web: generate the key when the user submits, and reuse it when retrying after a 503 or a 409 `idempotency_in_flight` (honouring `Retry-After`), a 504 or a network error.
 

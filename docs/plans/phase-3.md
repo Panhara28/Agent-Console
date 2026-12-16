@@ -201,6 +201,11 @@ The first endpoint that uses it arrives in 3b; until then a test-only controller
 
 ### PR 3b: runs, queue and internal API
 
+From the 3a security review:
+
+- `apply` stays short and database-only (no GitHub or Redis calls inside the transaction), because a waiting duplicate holds the user's row lock and a database connection. Add a test that disables a user while a duplicate request waits.
+- Limit how many reviews can be active per repository and per user, and how often a user can start one. Idempotency stops accidental repeats, not new keys.
+
 1. Shared contracts for jobs, findings and events; audit actions.
 2. `Run`, `Job`, `JobEvent`, `Finding` and `PullRequest.runId` migration; grants.
 3. `POST /repositories/:id/security-reviews` (operator, approver, admin; key required); run and findings reads.
@@ -255,6 +260,7 @@ TOKEN_ENCRYPTION_KEY=
 - The flags that ignore the repository's configuration belong to the pinned CLI version. Re-run the isolation test on every CLI upgrade.
 - API usage is billed per token, so the gateway's caps are also the budget control until Phase 7.
 - The broker has root-equivalent power on its host, which is why it runs on a separate VM (decision 1).
+- **Open question for the sandbox review before 3e:** the Git Trees answer also has each file's blob hash, so the check could compare content as well, and report Git LFS pointers as not reviewed. Only the missing-file check is approved so far.
 - **GitHub's tarball can leave out or change files.** `export-ignore` drops files: the missing-file check fails the job. `export-subst` rewrites placeholders inside files: the check compares paths, not content, so that stays a small accepted risk.
 - The tarball is hostile input. It is opened only inside the sandbox, so a bug in the extractor or the decompressor is contained there, next to no real secret.
 - The worker still handles the raw bytes and follows one redirect. The fixed host list, the size limit and dropping the `Authorization` header cover that.
