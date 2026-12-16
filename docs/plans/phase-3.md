@@ -22,23 +22,24 @@ API ──BullMQ──► worker ──fixed API──► broker ──► one g
 - Runs under gVisor (`runsc`) as a non-root user, with a read-only root filesystem and a temporary work directory. Production refuses any other runtime.
 - All capabilities dropped, `no-new-privileges`, and limits on time, CPU (2), memory (4 GB), processes (256) and the work directory (1 GB). The numbers are estimates for a VM with 4 vCPUs and 8 GB; the smoke test checks them.
 - One job at a time overall. The broker enforces it, because only the broker can start containers. BullMQ's global concurrency is 1 as well, so further jobs wait in the queue. Raise both to 2 only after measuring memory.
-- Always destroyed after the job, whatever the outcome. A cleanup task removes orphans after a crash.
-- One network per job, so jobs can't reach each other. `--internal` alone isn't enough: the spike reached a service on the host through the bridge's gateway address. Create each network with `com.docker.network.bridge.gateway_mode_ipv4=isolated` as well, which gives the bridge no host address, and test it in 3e.
+- Always destroyed after the job, whatever the outcome. The broker destroys it as soon as the worker's connection closes, and at its own hard deadline, so a lost worker can't leave an agent spending. A cleanup task removes orphans after a broker crash.
+- The worker asks the broker for its free slot before it starts a job in the API. If the broker is busy, the job stays in the queue.
+- One network per job, so jobs can't reach each other. `--internal` alone isn't enough: the spike reached a service on the host through the bridge's gateway address. Create each network with `com.docker.network.bridge.gateway_mode_ipv4=isolated` as well, which gives the bridge no host address, and test it in 3e. IPv6 is off on these networks, and the test covers both address families.
 - The gateway is given to the container as a fixed host entry (`--add-host`), because Docker's built-in DNS doesn't work under gVisor.
-- The worker never gets the Docker socket. Only the **broker**, a small separate process, can start containers. Image, mounts, network, limits and CLI arguments are fixed in its code; the worker can only create a job, read its stream and kill it.
+- The worker never gets the Docker socket. Only the **broker**, a small separate process, can start containers. Image, mounts, network, limits and CLI arguments are fixed in its code; the worker can only create a job, read its stream and kill it. The limits have maximums in the code of the broker and the gateway; the worker can ask for less, never for more.
 - The worker reaches the broker over HTTPS with a private CA and the broker's own credential. The sandbox VM's firewall admits only the VPS, and the gateway is reachable only from the sandboxes and the broker.
 
 ### No production secrets
 
-| Component | Holds                                                                                    |
-| --------- | ---------------------------------------------------------------------------------------- |
-| API       | Database access, GitHub App private key, webhook secret                                  |
-| Worker    | Restricted Redis login, API and broker credentials, the job's GitHub token (briefly)     |
-| Broker    | Container engine access, its own credential                                              |
-| Gateway   | Anthropic API key                                                                        |
-| Sandbox   | Only a per-job gateway credential that expires with the job; useless outside its network |
+| Component | Holds                                                                                                         |
+| --------- | ------------------------------------------------------------------------------------------------------------- |
+| API       | Database access, GitHub App private key, webhook secret                                                       |
+| Worker    | Restricted Redis login, API and broker credentials, the job's GitHub token (briefly)                          |
+| Broker    | Container engine access, the credential the worker uses, and its own credential for the gateway's control API |
+| Gateway   | Anthropic API key, the broker's control credential                                                            |
+| Sandbox   | Only a per-job gateway credential that expires with the job; useless outside its network                      |
 
-The API key never reaches the worker, the broker or the sandbox. `CLAUDE_CODE_OAUTH_TOKEN` stays as it is in this repository's CI and is not used by the app.
+The API key is never given to the worker, the broker or the sandbox. (The broker controls the container engine on the gateway's host, so a compromised broker could still read it: see Risks.) `CLAUDE_CODE_OAUTH_TOKEN` stays as it is in this repository's CI and is not used by the app.
 
 The worker's Redis user is limited to the BullMQ keys, because Redis also holds the login rate limits.
 
@@ -46,10 +47,14 @@ The worker's Redis user is limited to the BullMQ keys, because Redis also holds 
 
 - The sandbox reaches only the model gateway: no GitHub, no package registries, no general DNS.
 - The gateway forwards only `POST /v1/messages` and its token-counting endpoint to `api.anthropic.com`, and replaces the per-job credential (sent as `x-api-key`) with the API key.
-- The gateway forwards only what it knows. A request body may hold only listed fields, ordinary client tools, and content blocks with inline data; anything else is refused. That excludes server-side web tools, code execution, remote MCP servers, URL and file sources (each a way out through Anthropic's servers), `fallbacks` and the advisor tool (they name another model), `speed` (a higher price), and whatever is added to the API later. `anthropic-beta` values are on a list too.
+- The gateway forwards only what it knows. A request body may hold only listed fields, ordinary client tools, and text, thinking and tool content blocks; anything else is refused. That excludes server-side web tools, code execution, remote MCP servers, URL and file sources (each a way out through Anthropic's servers), `fallbacks` and the advisor tool (they name another model), `speed` (a higher price), and whatever is added to the API later. `anthropic-beta` values are on a list too.
 - The gateway allows only an explicit list of models, from its own configuration, and refuses any other. The list is `claude-opus-5-5`; `claude-haiku-5-5` is added only if the pinned CLI needs it. It also refuses a request without `max_tokens` or with more than its cap (32,000). Both are checked on the parsed body, before anything is forwarded; the list and the cap are never taken from the sandbox.
 - The gateway enforces request, token and spend caps per job. Before it forwards a request it reserves the most that request can cost (its input, plus `max_tokens` of output), and refuses the request if that doesn't fit in what is left. So the $5 cap is never passed, also with requests in parallel. The CLI's own limits aren't enough: anything that runs in the sandbox could call the gateway directly, and the spike showed that `--max-turns` doesn't count a subagent's turns.
 - The worker reaches only `api.github.com`, `codeload.github.com`, the API, Redis and the broker. GitHub's tarball endpoint answers with a redirect to `codeload.github.com` (checked 2026-12-16), so that host is needed; the sandbox reaches neither.
+
+- **The gateway's control API** (register a job's credential, end it, read its cost) has a listener on a separate network that no sandbox joins, and needs the broker's credential. A test shows that a sandbox can't reach it.
+- **How the reservation is bounded:** text is priced by its size in bytes (a token is at least one byte) at the highest input rate that can apply, cache writes included. Inline images and documents are refused, because a small file can cost many tokens. Fields that change the price (`speed`, `service_tier`, `inference_geo`) are not on the list. If a response ends without its final usage, the whole reservation counts as spent. A restarted gateway knows no old credentials, so their jobs fail. If pricing by bytes stops honest reviews too early, 3e-1 may use the token-counting endpoint instead.
+- The pinned CLI may ask for more than 32,000 output tokens by default. 3e-1 checks that, and the image then sets the CLI's own output limit.
 
 ### Per-job GitHub token
 
@@ -65,12 +70,14 @@ _(Changed at approval.)_ Nothing outside the sandbox parses repository content: 
 2. **Hand over (worker to broker to container).** The container's stdin gets GitHub's file list, preceded by its length, and then the tarball. The tarball's bytes are passed on unopened: not decompressed, listed or inspected.
 3. **Unpack (inside the sandbox, before `claude` starts).** A small extractor in the image, as the non-root user, into an empty work directory. It refuses:
    - absolute paths and any `..` path segment
-   - symbolic and hard links whose target is outside the work directory, and any entry that would be written through a link
-   - every entry type other than file, directory and link (devices, FIFOs, sockets)
+   - symbolic links whose target is outside the work directory, every hard link (Git archives have none), and any entry that would be written through a link
+   - every entry type other than file, directory and symbolic link (devices, FIFOs, sockets)
    - anything over the limits, counted on real unpacked bytes, not on the sizes the headers claim
    - two entries for the same path
    - every header type or extension it doesn't fully understand, sparse files included
    - an archive that is truncated, damaged, or followed by other data
+
+   GitHub's archives start with a PAX global header and keep everything in one top-level directory. Only the known key of that header (`comment`, the commit) is accepted, and exactly one top-level directory is required and removed. The file list before the tarball has a size limit too.
 
    It is our own code on Node's gzip, with no new dependency (decision 15).
 
@@ -188,8 +195,8 @@ Honest repositories that fail the file check (listed under PR 3c) keep failing: 
 
 - A day is a UTC day. A job counts on the day it ends, with its recorded cost. Every queued or running job counts in full ($5, its own cap), whatever day it was requested.
 - A review is refused when that sum plus $5 is over the repository's cap or the total cap. Both limits are in `job-policy.ts`.
-- The check and the new job are in one transaction, under a lock that all repositories share. Otherwise two requests for different repositories could both take the last $5 of the total.
-- A job that started and ended without a known cost counts as $5, so a crash can't make room.
+- The check and the new job are in one transaction, under a lock that all repositories share. It is taken after the user and repository locks and before any plain read, which would fix an older snapshot. Otherwise two requests for different repositories could both take the last $5 of the total; a test has them compete for it.
+- The cost is stored with a mark that says whether it is final. A job that started and ended without a final cost counts as $5, even if it reported a smaller cost on the way, so a crash can't make room. (The mark is a new column: it needs approval with 3e-3.)
 
 ## Idempotency-Key
 
@@ -352,8 +359,8 @@ TOKEN_ENCRYPTION_KEY=
 - A malicious repository can still influence its own review: the model reads its files, and text in them can try to mislead it.
 - The flags that ignore the repository's configuration belong to the pinned CLI version. Re-run the isolation test on every CLI upgrade.
 - API usage is billed per token, so the gateway's cap per job and the API's daily budgets are the budget control.
-- **A compromised worker could under-report cost to the API**, because the gateway's count passes through it. The daily budgets would then let too much through. The gateway's cap per job and the Console's monthly limit don't depend on the worker, and are the backstops.
-- The broker has root-equivalent power on its host, which is why it runs on a separate VM (decision 1).
+- **A compromised worker could under-report cost to the API**, because the gateway's count passes through it. The daily budgets would then let too much through. The gateway's cap per job and the Console's monthly limit don't depend on the worker, and are the backstops. The cap holds for each job, not for their number: such a worker could also create jobs one after another at the broker, and only the Console's limit stops that.
+- The broker has root-equivalent power on its host, which is why it runs on a separate VM (decision 1). The gateway shares that VM, so a compromised broker could also read the Anthropic API key.
 - Submodules and Git LFS content are never reviewed. The run says so, but someone has to read it.
 - **GitHub's tarball can leave out or change files.** Comparing paths and blob hashes with GitHub's list fails the job in both cases (`export-ignore`, `export-subst`). The list comes from the same place as the tarball, so this catches a hostile repository, not a compromised GitHub.
 - The tarball is hostile input. It is opened only inside the sandbox, so a bug in the extractor or the decompressor is contained there, next to no real secret.
