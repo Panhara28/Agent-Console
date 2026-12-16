@@ -98,8 +98,9 @@ type Outcome =
 
 /**
  * Every change of a job's state. All of them lock the repository, then the job, so a disabled
- * repository can't start or continue a job, and two workers can't both hold one. A start locks the
- * user who requested the job first: it can't begin if they were disabled or lost the role.
+ * repository can't start or continue a job, and two workers can't both hold one. Starting or
+ * cancelling a queued job locks the user who requested it first: it can't begin if they were
+ * disabled or lost the role.
  */
 @Injectable()
 export class JobsService {

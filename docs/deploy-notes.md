@@ -132,7 +132,7 @@ The later migrations `user_disabled_reason` and `user_role_lost_reason` each onl
 UPDATE `Job` SET `failureReason` = 'repository_disabled' WHERE `failureReason` IN ('user_disabled', 'user_role_lost');
 ```
 
-The audit log keeps the real reason. The enum values themselves can stay.
+Run it again once the old version is up and the new one has stopped: until then, the new one can still write these values. The audit log keeps the real reason. The enum values themselves can stay.
 
 **Configuration.** Leave `WORKER_API_TOKEN` empty until the sandbox is approved (PR 3e): empty turns agent jobs off. Later, generate it with `openssl rand -hex 32` and give it only to `api` and `worker`. The API accepts one value at a time, so a change interrupts running jobs: wait until none is running.
 

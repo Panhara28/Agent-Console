@@ -239,12 +239,30 @@ describe("/internal/jobs (e2e)", () => {
       expect((await jobRow(jobId)).failureReason).toBe("user_role_lost");
     });
 
-    it("cancels nothing when the user may start reviews again by then", async () => {
-      const { jobId, run } = await queuedJob(app, github);
-      await app.get(JobsService).cancelQueuedOf(run.startedById);
-      expect((await jobRow(jobId)).status).toBe("queued");
-      await start(jobId).expect(200);
-    });
+    it.each([
+      ["a demotion", "operator", "viewer", "failed", "user_role_lost"],
+      ["a promotion", "viewer", "operator", "queued", null],
+    ] as const)(
+      "cancelling waits for %s that is under way, and follows it",
+      async (_name, from, to, status, failureReason) => {
+        const { jobId, run } = await queuedJob(app, github);
+        const where = { id: run.startedById };
+        await prisma.user.update({ where, data: { role: from } });
+        const holder = new PrismaService(testConfig().DATABASE_URL);
+        let cancelling: Promise<void> | undefined;
+        try {
+          await holder.$transaction(async (tx) => {
+            await tx.user.update({ where, data: { role: to } });
+            cancelling = app.get(JobsService).cancelQueuedOf(run.startedById);
+            await new Promise((resolve) => setTimeout(resolve, 500));
+          });
+          await cancelling;
+          expect(await jobRow(jobId)).toMatchObject({ status, failureReason });
+        } finally {
+          await holder.$disconnect();
+        }
+      },
+    );
 
     it("fails the job of a disabled repository instead", async () => {
       const { jobId, run, repository } = await queuedJob(app, github);
