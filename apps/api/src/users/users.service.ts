@@ -189,7 +189,7 @@ export class UsersService {
    * Already disabled is a 200 with no audit row.
    *
    * Reviews the user had queued are cancelled afterwards, outside the transaction: a busy job must
-   * not delay or undo this. A review that is already running goes on.
+   * not delay the commit or undo it. A review that is already running goes on.
    */
   async disable(
     id: string,
@@ -225,7 +225,7 @@ export class UsersService {
         return toUserSummary(updated);
       }),
     );
-    await this.jobs.cancelQueuedOf(id, now);
+    await this.jobs.cancelQueuedOf(id);
     return user;
   }
 

@@ -126,7 +126,13 @@ Adds the tables `Run`, `Job`, `JobEvent` and `Finding`, and a nullable `runId` o
 
 Rolling back the app needs no down migration: older code ignores the new tables and column.
 
-The later migration `user_disabled_reason` only adds a value to `Job.failureReason`. It needs no new grants. Run it before the new API. After a rollback, older code can't read runs that failed with that reason.
+The later migration `user_disabled_reason` only adds a value to `Job.failureReason`. It needs no new grants. Run it before the new API. Before rolling back the API, a human must replace the new value, because older code answers an error for every page of `GET /runs` that contains it:
+
+```sql
+UPDATE `Job` SET `failureReason` = 'repository_disabled' WHERE `failureReason` = 'user_disabled';
+```
+
+The audit log keeps the real reason. The enum value itself can stay.
 
 **Configuration.** Leave `WORKER_API_TOKEN` empty until the sandbox is approved (PR 3e): empty turns agent jobs off. Later, generate it with `openssl rand -hex 32` and give it only to `api` and `worker`. The API accepts one value at a time, so a change interrupts running jobs: wait until none is running.
 

@@ -287,9 +287,12 @@ export class JobsService {
    * Fails the reviews a user requested that no worker has started. Call it after the user was
    * disabled: `start` checks that too, so a review missed here still can't begin. Never rejects.
    */
-  async cancelQueuedOf(userId: string, now: Date): Promise<void> {
+  async cancelQueuedOf(userId: string, now = new Date()): Promise<void> {
+    // The class name only: database errors can quote values.
+    const nameOf = (err: unknown) => (err instanceof Error ? err.name : "unknown");
+    let queued: { id: string }[];
     try {
-      const queued = await this.prisma.job.findMany({
+      queued = await this.prisma.job.findMany({
         where: {
           status: "queued",
           // Nothing to do for a user who was enabled again meanwhile.
@@ -297,13 +300,17 @@ export class JobsService {
         },
         select: { id: true },
       });
-      for (const { id } of queued) {
-        await this.failIfDue(id, "user_disabled", (job) => job.status === "queued", now);
-      }
     } catch (err) {
-      // The class name only: database errors can quote values.
-      const name = err instanceof Error ? err.name : "unknown";
-      this.logger.error(`Cancelling a disabled user's queued reviews failed (${name})`);
+      this.logger.error(`Finding the queued reviews of user ${userId} failed (${nameOf(err)})`);
+      return;
+    }
+    for (const { id } of queued) {
+      try {
+        await this.failIfDue(id, "user_disabled", (job) => job.status === "queued", now);
+      } catch (err) {
+        // One busy job must not keep the others.
+        this.logger.error(`Cancelling job ${id} of a disabled user failed (${nameOf(err)})`);
+      }
     }
   }
 

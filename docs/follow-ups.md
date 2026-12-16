@@ -138,6 +138,7 @@ A human changes these in the env example file (the agent can't edit it):
 - [ ] Add an empty `WORKER_API_TOKEN=` to the env example file, with a comment: api and worker only; at least 32 characters; empty turns agent jobs off.
 - [ ] Block `/internal/` at the reverse proxy before the 3b API is deployed (`docs/deploy-notes.md`).
 - [ ] **Before 3e:** prune old `JobEvent` rows and `Job.rawResult`: nothing deletes them yet. One job can store up to `MAX_JOB_EVENTS` (5,000) events.
+- [ ] **Decide: queued reviews of a user who loses the operator role.** They still start (at most three); only a disabled user's are cancelled.
 - [x] **Queued reviews of a disabled user** are cancelled (`user_disabled`; 3b security review #5). A review that is already running goes on.
 - [x] 3c: the worker cuts `rawResult` with `jsonBytes` to `MAX_RAW_RESULT_BYTES`, and stops sending logs before `MAX_JOB_EVENTS`.
 - [x] Add `WORKER_API_URL=http://localhost:4000` to the env example file, with a comment: worker only; the API's origin, without a path.

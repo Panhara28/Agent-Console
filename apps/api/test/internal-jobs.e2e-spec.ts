@@ -162,6 +162,24 @@ describe("/internal/jobs (e2e)", () => {
       });
     });
 
+    it("one job that can't be cancelled doesn't keep the others", async () => {
+      const first = await queuedJob(app, github);
+      const second = await queuedJob(app, github);
+      await prisma.run.update({
+        where: { id: second.run.id },
+        data: { startedById: first.run.startedById },
+      });
+      const admin = await signedInUser(prisma, "admin");
+      const failing = jest
+        .spyOn(app.get(JobsService), "failIfDue")
+        .mockRejectedValueOnce(new Error("busy"));
+      await postJson(app, `/users/${first.run.startedById}/disable`, {}, admin.cookie).expect(200);
+      expect(failing).toHaveBeenCalledTimes(2);
+      failing.mockRestore();
+      const statuses = [(await jobRow(first.jobId)).status, (await jobRow(second.jobId)).status];
+      expect(statuses.sort()).toEqual(["failed", "queued"]);
+    });
+
     it("waits for a disable that is under way, and then doesn't start", async () => {
       const { jobId, run } = await queuedJob(app, github);
       const holder = new PrismaService(testConfig().DATABASE_URL);
