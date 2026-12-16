@@ -12,6 +12,7 @@ import type {
   UserSummary,
 } from "@agent-console/shared";
 import { UserPageSchema } from "@agent-console/shared";
+import { isOperatorRole } from "../access/access.decorators";
 import { AuditService } from "../audit/audit.service";
 import { revokeUserSessions } from "../auth/sessions";
 import { PasswordService } from "../auth/password.service";
@@ -141,6 +142,8 @@ export class UsersService {
    * work). The change runs under the active-admin lock; see lockForAdminChange. A role change
    * doesn't touch sessions: SessionResolver reads the role from the database on every request.
    * Setting the role a user already has is a 200 with no audit row.
+   *
+   * A role that can't start reviews also cancels the ones the user has queued, as disable does.
    */
   async changeRole(
     id: string,
@@ -149,7 +152,7 @@ export class UsersService {
     client: ClientInfo,
   ): Promise<UserSummary> {
     if (id === actorId) throw new ForbiddenException("You can't change your own role");
-    return retryOnWriteConflict(() =>
+    const user = await retryOnWriteConflict(() =>
       this.prisma.$transaction(async (tx) => {
         const target = await lockForAdminChange(
           tx,
@@ -180,6 +183,8 @@ export class UsersService {
         return toUserSummary(updated);
       }),
     );
+    if (!isOperatorRole(role)) await this.jobs.cancelQueuedOf(id);
+    return user;
   }
 
   /**

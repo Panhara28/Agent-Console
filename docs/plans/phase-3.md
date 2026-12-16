@@ -240,7 +240,7 @@ Built as follows, where the plan left it open:
 - The runner gets no prompt, tools or flags, only the job type and limits. The broker chooses the rest.
 - The worker counts subagents' calls as turns and stops the job past the limit. It can't stop at the cost limit by itself, because the CLI reports the cost only at the end. The CLI's own budget and the gateway (3e) do that.
 - `ioredis` became a direct dependency of the worker (approved 2026-12-16): BullMQ needs it to connect. It is the version the API already uses.
-- `FailureReason` has a new value, `user_disabled` (approved 2026-12-16): disabling a user cancels the reviews they have queued, and a start checks the user again.
+- `FailureReason` has a new value, `user_disabled` (approved 2026-12-16): disabling a user cancels the reviews they have queued, and a start checks the user again. `user_role_lost` does the same for a user who loses the operator role (a separate PR after 3c).
 - `main.ts` has no runner yet, so a deployed worker takes no jobs, even with a token.
 
 ### PR 3d: live events

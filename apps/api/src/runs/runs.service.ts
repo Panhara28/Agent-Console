@@ -14,14 +14,13 @@ import {
   FindingPageSchema,
   REVIEW_ALREADY_ACTIVE,
   REVIEW_LIMIT_REACHED,
-  type Role,
   type Run,
   type RunListQuery,
   type RunPage,
   RunPageSchema,
   RunSchema,
 } from "@agent-console/shared";
-import { OPERATOR_ROLES } from "../access/access.decorators";
+import { isOperatorRole } from "../access/access.decorators";
 import { AuditService } from "../audit/audit.service";
 import type { ClientInfo } from "../common/http";
 import { APP_CONFIG } from "../config/config.module";
@@ -65,7 +64,6 @@ function toRun({ jobs, ...row }: Prisma.RunGetPayload<{ select: typeof RUN_SELEC
   });
 }
 
-const mayStart: readonly Role[] = OPERATOR_ROLES;
 const ACTIVE = { status: { in: ["queued", "running"] } } satisfies Prisma.RunWhereInput;
 
 function limitReached(message: string): HttpException {
@@ -114,7 +112,7 @@ export class RunsService {
           // in the order every other change uses. Both come before the first plain read, which
           // fixes what the counts below can see.
           const user = await lockUser(tx, userId);
-          if (!user || user.disabledAt !== null || !mayStart.includes(user.role)) {
+          if (!user || user.disabledAt !== null || !isOperatorRole(user.role)) {
             throw new ForbiddenException();
           }
           await tx.$queryRaw`SELECT id FROM \`Repository\` WHERE id = ${repositoryId} FOR UPDATE`;

@@ -16,11 +16,13 @@ import {
   type JobEventsResponse,
   type JobUsage,
   MAX_FINDINGS_PER_JOB,
+  RoleSchema,
   type RunStage,
   type RunType,
   type SourceTokenResponse,
   type StartJobResponse,
 } from "@agent-console/shared";
+import { isOperatorRole } from "../access/access.decorators";
 import { AuditService } from "../audit/audit.service";
 import type { ClientInfo } from "../common/http";
 import { retryOnWriteConflict } from "../common/write-conflict";
@@ -85,6 +87,9 @@ const JOB_SELECT = {
 } satisfies Prisma.JobSelect;
 type LockedJob = Prisma.JobGetPayload<{ select: typeof JOB_SELECT }>;
 
+/** Why a queued job may not start: its user. */
+type Refusal = "user_disabled" | "user_role_lost";
+
 const NO_USAGE: JobUsage = { turns: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 };
 
 type Outcome =
@@ -93,8 +98,9 @@ type Outcome =
 
 /**
  * Every change of a job's state. All of them lock the repository, then the job, so a disabled
- * repository can't start or continue a job, and two workers can't both hold one. A start locks the
- * user who requested the job first, so a disabled user's job can't begin.
+ * repository can't start or continue a job, and two workers can't both hold one. Starting or
+ * cancelling a queued job locks the user who requested it first: it can't begin if they were
+ * disabled or lost the role.
  */
 @Injectable()
 export class JobsService {
@@ -110,10 +116,10 @@ export class JobsService {
   async start(jobId: string, client: ClientInfo, now = new Date()): Promise<StartJobResponse> {
     const started = await this.withJob(
       jobId,
-      async (tx, job, requesterDisabled) => {
+      async (tx, job, refusal) => {
         if (job.status !== "queued") return null;
-        if (requesterDisabled) {
-          await this.finish(tx, job, { status: "failed", reason: "user_disabled" }, now);
+        if (refusal !== null) {
+          await this.finish(tx, job, { status: "failed", reason: refusal }, now);
           return null;
         }
         if (job.run.repository.disabledAt !== null) {
@@ -284,8 +290,9 @@ export class JobsService {
   }
 
   /**
-   * Fails the reviews a user requested that no worker has started. Call it after the user was
-   * disabled: `start` checks that too, so a review missed here still can't begin. Never rejects.
+   * Fails the queued reviews of a user who may no longer start them. Call it after the user was
+   * disabled or changed role: `start` checks the user too, so a review missed here still can't
+   * begin. Never rejects.
    */
   async cancelQueuedOf(userId: string, now = new Date()): Promise<void> {
     // The class name only: database errors can quote values.
@@ -293,11 +300,7 @@ export class JobsService {
     let queued: { id: string }[];
     try {
       queued = await this.prisma.job.findMany({
-        where: {
-          status: "queued",
-          // Nothing to do for a user who was enabled again meanwhile.
-          run: { startedById: userId, startedBy: { disabledAt: { not: null } } },
-        },
+        where: { status: "queued", run: { startedById: userId } },
         select: { id: true },
       });
     } catch (err) {
@@ -306,18 +309,30 @@ export class JobsService {
     }
     for (const { id } of queued) {
       try {
-        await this.failIfDue(id, "user_disabled", (job) => job.status === "queued", now);
+        await this.cancelIfRefused(id, now);
       } catch (err) {
         // One busy job must not keep the others.
-        this.logger.error(`Cancelling job ${id} of a disabled user failed (${nameOf(err)})`);
+        this.logger.error(`Cancelling job ${id} failed (${nameOf(err)})`);
       }
     }
+  }
+
+  /** Looks at the user again under the lock: they may have been enabled or promoted meanwhile. */
+  async cancelIfRefused(jobId: string, now: Date): Promise<void> {
+    await this.withJob(
+      jobId,
+      async (tx, job, refusal) => {
+        if (job.status !== "queued" || refusal === null) return;
+        await this.finish(tx, job, { status: "failed", reason: refusal }, now);
+      },
+      true,
+    );
   }
 
   /** Ends a job that isn't the worker's to end, if `isDue` still holds under its lock. */
   async failIfDue(
     jobId: string,
-    reason: "lease_expired" | "not_started" | "user_disabled",
+    reason: "lease_expired" | "not_started",
     isDue: (job: Pick<LockedJob, "status" | "leaseExpiresAt" | "createdAt">) => boolean,
     now: Date,
   ): Promise<boolean> {
@@ -336,8 +351,8 @@ export class JobsService {
    */
   private async withJob<T>(
     jobId: string,
-    run: (tx: Tx, job: LockedJob, requesterDisabled: boolean) => Promise<T>,
-    /** Only a start needs it. Otherwise the user's row stays free, and nobody looks at it. */
+    run: (tx: Tx, job: LockedJob, refusal: Refusal | null) => Promise<T>,
+    /** For a job that hasn't started. Otherwise the user's row stays free, and `refusal` is null. */
     lockRequester = false,
   ): Promise<T> {
     // Outside the transaction, and safe there: a job never moves to another user or repository.
@@ -348,20 +363,25 @@ export class JobsService {
     if (!found) throw new NotFoundException("Job not found");
     return retryOnWriteConflict(() =>
       this.prisma.$transaction(async (tx) => {
-        const [requester] = lockRequester
-          ? await tx.$queryRaw<{ disabledAt: Date | null }[]>`
-              SELECT disabledAt FROM \`User\` WHERE id = ${found.run.startedById} FOR SHARE`
-          : [];
+        const refusal = lockRequester ? await this.refusalFor(tx, found.run.startedById) : null;
         await tx.$queryRaw`
           SELECT id FROM \`Repository\` WHERE id = ${found.run.repositoryId} FOR SHARE`;
         await tx.$queryRaw`SELECT id FROM \`Job\` WHERE id = ${jobId} FOR UPDATE`;
         return run(
           tx,
           await tx.job.findUniqueOrThrow({ where: { id: jobId }, select: JOB_SELECT }),
-          requester !== undefined && requester.disabledAt !== null,
+          refusal,
         );
       }),
     );
+  }
+
+  /** Why this user's reviews may not start now, or null. Keeps the user as they are until commit. */
+  private async refusalFor(tx: Tx, userId: string): Promise<Refusal | null> {
+    const [user] = await tx.$queryRaw<{ role: string; disabledAt: Date | null }[]>`
+      SELECT role, disabledAt FROM \`User\` WHERE id = ${userId} FOR SHARE`;
+    if (!user || user.disabledAt !== null) return "user_disabled";
+    return isOperatorRole(RoleSchema.parse(user.role)) ? null : "user_role_lost";
   }
 
   /**
