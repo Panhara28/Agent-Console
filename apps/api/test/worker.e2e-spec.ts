@@ -190,6 +190,17 @@ describe("security review: API, queue and worker (e2e)", () => {
     );
   });
 
+  it("never shows a viewer an answer that was refused", async () => {
+    const { runId, jobId, cookie } = await requestRun();
+    const stream = await openStream(app, runId, { Cookie: cookie });
+    worker = start(replay("review-no-json"));
+    await stream.ended;
+    const { rawResult } = await prisma.job.findUniqueOrThrow({ where: { id: jobId } });
+    expect(rawResult).toContain("The code looks fine to me");
+    expect(stream.raw()).toContain("I'll start with the entry point.");
+    expect(stream.raw()).not.toContain("The code looks fine to me");
+  });
+
   it("uses one token for this job, not for the download itself, and gives it back", async () => {
     worker = start(replay("review-success"));
     const { runId, cookie } = await requestRun();

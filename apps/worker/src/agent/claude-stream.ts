@@ -9,6 +9,8 @@ export const MAX_LINE_LENGTH = 16 * 1024 * 1024;
 export const MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 const MAX_BLOCKS = 1_000;
 const MAX_TOOL_TEXT = 300;
+/** Texts that may still turn out to be the answer. An honest answer is one or two. */
+const MAX_HELD = 100;
 const MAX_INT = 2_147_483_647;
 
 const tokens = z.number().int().min(0).max(MAX_INT);
@@ -52,12 +54,17 @@ function parse<T>(schema: z.ZodType<T>, value: unknown, what: string): T {
 /**
  * Reads what `claude -p --output-format stream-json --verbose` prints. Everything in it is
  * untrusted: it comes out of the sandbox.
+ *
+ * The answer itself is returned, not logged: viewers see the log, but not an answer that turns out
+ * to be invalid. What the agent says counts as its answer unless a tool call or another tool
+ * result follows, so a text is logged only then, or when the run ends without an answer.
  */
 export async function* readClaudeStream(
   output: AsyncIterable<Uint8Array>,
 ): AsyncGenerator<AgentEvent, AgentResult, void> {
   const count = new UsageCounter();
   let result: z.infer<typeof ResultSchema> | undefined;
+  const held: AgentEvent[] = [];
   try {
     for await (const line of readLines(output)) {
       if (line.trim() === "") continue;
@@ -68,16 +75,31 @@ export async function* readClaudeStream(
         result = parse(ResultSchema, json, "result");
       } else if (type === "assistant") {
         const { message } = parse(AssistantSchema, json, "message");
-        yield* describe(message.content);
+        for (const event of describe(message.content)) {
+          if (event.source === "agent") {
+            held.push(event);
+            if (held.length > MAX_HELD) yield* held.splice(0, 1);
+          } else {
+            yield* held.splice(0);
+            yield event;
+          }
+        }
         count.add(message.id, message.usage);
         yield { type: "usage", usage: count.total() };
+      } else if (type === "user") {
+        // What tools return is the repository's content, so it isn't logged.
+        yield* held.splice(0);
       }
-      // What tools return ("user" lines) is the repository's content, so it isn't logged.
     }
   } catch (err) {
     if (!(err instanceof StreamError)) throw err;
+    yield* held;
     return { outcome: "failed", detail: err.message, usage: count.total() };
   }
+  if (result?.subtype === "success" && !result.is_error && result.result !== undefined) {
+    return { outcome: "completed", text: result.result, usage: count.total(result) };
+  }
+  yield* held;
   if (!result) {
     const detail = "The agent stopped without a result";
     return { outcome: "failed", detail, usage: count.total() };
@@ -85,17 +107,16 @@ export async function* readClaudeStream(
   const usage = count.total(result);
   if (result.subtype === "error_max_turns") return { outcome: "turn_limit", usage };
   if (result.subtype === "error_max_budget_usd") return { outcome: "cost_limit", usage };
-  if (result.subtype !== "success" || result.is_error || result.result === undefined) {
-    return {
-      outcome: "failed",
-      detail: `The agent ended with an error (${result.subtype})`,
-      usage,
-    };
-  }
-  return { outcome: "completed", text: result.result, usage };
+  return {
+    outcome: "failed",
+    detail: `The agent ended with an error (${result.subtype})`,
+    usage,
+  };
 }
 
-function* describe(content: readonly { type: string }[]): Generator<AgentEvent> {
+function* describe(
+  content: readonly { type: string }[],
+): Generator<Extract<AgentEvent, { type: "log" }>> {
   for (const block of content) {
     if (block.type === "text") {
       const { text } = parse(TextSchema, block, "text");

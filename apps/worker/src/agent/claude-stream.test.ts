@@ -50,11 +50,32 @@ describe("readClaudeStream", () => {
       expect.stringMatching(/^Agent /),
       expect.stringMatching(/^Grep /),
       "src/db.js builds SQL from input.",
-      expect.stringContaining("```json"),
     ]);
     // 5 calls to the model, two of them by the subagent. The CLI's own count says 3.
     expect(end).toMatchObject({ outcome: "completed", usage: { turns: 5, costUsd: 0.0873 } });
     expect(end.outcome === "completed" && parseReviewResult(end.text)).toHaveLength(2);
+  });
+
+  it("keeps the answer out of the log, in every part of it", async () => {
+    const text = (value: string) => ({ type: "text", text: value });
+    const { events, result: end } = await lines(
+      message("a", [text("first"), { type: "tool_use", name: "Read", input: {} }]),
+      { type: "user" },
+      message("b", [text("answer 1")]),
+      message("b", [text("answer 2")]),
+      result({ result: "answer 2" }),
+    );
+    expect(end).toMatchObject({ outcome: "completed", text: "answer 2" });
+    expect(events.flatMap((e) => (e.type === "log" ? [e.text] : []))).toEqual(["first", "Read {}"]);
+  });
+
+  it.each<[string, unknown[]]>([
+    ["hits a limit", [result({ subtype: "error_max_turns", result: undefined })]],
+    ["stops", []],
+    ["breaks its format", ["not json"]],
+  ])("logs the last text of a run that %s", async (_name, rest) => {
+    const { events } = await lines(message("a", [{ type: "text", text: "so far" }]), ...rest);
+    expect(events).toContainEqual({ type: "log", source: "agent", text: "so far" });
   });
 
   it("never logs what a tool returned, or the agent's thinking", async () => {
@@ -148,7 +169,7 @@ describe("readClaudeStream", () => {
     const { result: end } = await lines(message("a", Array(1_001).fill({ type: "x" })), result());
     expect(end).toEqual(failed("message"));
     const { events } = await lines(message("a", [{ type: "text", text: "x".repeat(50_000) }]));
-    expect(events[0]).toMatchObject({ text: "x".repeat(8_000) });
+    expect(events).toContainEqual({ type: "log", source: "agent", text: "x".repeat(8_000) });
   });
 
   it("stops at an endless line", async () => {
