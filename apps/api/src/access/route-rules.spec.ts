@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Get,
+  Headers,
   Module,
   Param,
   Post,
@@ -17,6 +18,7 @@ import { Test } from "@nestjs/testing";
 import { AppModule } from "../app.module";
 import { loadEnv } from "../config/env";
 import { WebhookSignatureGuard } from "../github/webhook-signature.guard";
+import { RequiredIdempotencyKey } from "../idempotency/idempotency-key.decorator";
 import {
   AllowPendingPasswordChange,
   Audited,
@@ -279,6 +281,18 @@ describe("route access conventions", () => {
       validated(@Param("id", new ZodValidationPipe(Id)) id: string): string {
         return id;
       }
+
+      @Roles("admin")
+      @Get("header/raw")
+      rawHeader(@Headers("idempotency-key") key: string): string {
+        return key;
+      }
+
+      @Roles("admin")
+      @Get("header/validated")
+      validatedHeader(@RequiredIdempotencyKey() key: string): string {
+        return key;
+      }
     }
 
     @Module({ controllers: [BadController, OpenController, InputsController] })
@@ -293,6 +307,7 @@ describe("route access conventions", () => {
         "InputsController.raw: @Param argument 0 without ZodValidationPipe",
         "InputsController.raw: @Body argument 1 without ZodValidationPipe",
         "InputsController.raw: @Query argument 2 without ZodValidationPipe",
+        "InputsController.rawHeader: @Headers argument 0 without ZodValidationPipe",
       ].sort(),
     );
   });

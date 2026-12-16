@@ -55,6 +55,18 @@ describe("CSRF, body and CORS rules (e2e)", () => {
       .expect(413);
   });
 
+  it("lets the web app send Idempotency-Key and read Retry-After", async () => {
+    const preflight = await request(app.getHttpServer())
+      .options("/probe/echo")
+      .set("Origin", TEST_ORIGIN)
+      .set("Access-Control-Request-Method", "POST")
+      .set("Access-Control-Request-Headers", "content-type,idempotency-key");
+    expect(preflight.headers["access-control-allow-headers"]).toBe("Content-Type,Idempotency-Key");
+
+    const res = await post().set("Origin", TEST_ORIGIN).send({ name: "ok" }).expect(200);
+    expect(res.headers["access-control-expose-headers"]).toBe("Retry-After");
+  });
+
   it("answers CORS preflights only for the allowed origin, with credentials", async () => {
     const allowed = await request(app.getHttpServer())
       .options("/probe/echo")
