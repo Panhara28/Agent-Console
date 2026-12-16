@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { IdSchema } from "./ids";
 import { AgentFindingSchema } from "./findings";
 import { RunStageSchema, RunTypeSchema, WorkerFailureReasonSchema } from "./runs";
 import { untrustedText } from "./text";
@@ -8,10 +9,10 @@ import { untrustedText } from "./text";
 export const JOB_QUEUE_NAME = "agent-jobs";
 
 /** Everything Redis holds about a job. Never add a token, a prompt or repository details. */
-export const JobQueuePayloadSchema = z.object({ jobId: z.uuid() }).strict();
+export const JobQueuePayloadSchema = z.object({ jobId: IdSchema }).strict();
 export type JobQueuePayload = z.infer<typeof JobQueuePayloadSchema>;
 
-export const JobIdParamSchema = z.uuid();
+export const JobIdParamSchema = IdSchema;
 
 export const JobLimitsSchema = z
   .object({
@@ -31,14 +32,14 @@ export const StartJobResponseSchema = z
     jobId: z.string(),
     runId: z.string(),
     type: RunTypeSchema,
-    leaseId: z.uuid(),
+    leaseId: IdSchema,
     leaseExpiresAt: z.string(),
     limits: JobLimitsSchema,
   })
   .strict();
 export type StartJobResponse = z.infer<typeof StartJobResponseSchema>;
 
-export const JobLeaseRequestSchema = z.object({ leaseId: z.uuid() }).strict();
+export const JobLeaseRequestSchema = z.object({ leaseId: IdSchema }).strict();
 export type JobLeaseRequest = z.infer<typeof JobLeaseRequestSchema>;
 
 /** POST /internal/jobs/:id/source-token. Once per job. Never log or store the token. */
@@ -65,10 +66,20 @@ export const JobUsageSchema = z
 export type JobUsage = z.infer<typeof JobUsageSchema>;
 
 export const MAX_LOG_TEXT_LENGTH = 8_000;
-/** Keeps a batch below the API's 100 KB body limit for mostly-ASCII text. */
-export const MAX_RAW_RESULT_LENGTH = 60_000;
+/** Bytes of the text once it is JSON, so the last report always fits the API's 100 KB limit. */
+export const MAX_RAW_RESULT_BYTES = 80_000;
+/**
+ * Bounds what one job can store (40 MB of ASCII). Past it the worker drops further logs, but it
+ * can always still report the end.
+ */
+export const MAX_JOB_EVENTS = 5_000;
 
-const seq = z.number().int().min(1).max(50_000);
+const seq = z.number().int().min(1).max(MAX_JOB_EVENTS);
+
+/** The size of a text inside a JSON body: quotes, newlines and non-ASCII characters count for more. */
+export function jsonBytes(text: string): number {
+  return new TextEncoder().encode(JSON.stringify(text)).length;
+}
 
 export const StageChangedEventSchema = z
   .object({
@@ -94,7 +105,11 @@ export const FindingEventSchema = z
   .strict();
 export const JobFinishedEventSchema = z
   .object({
-    seq,
+    seq: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_JOB_EVENTS + 1),
     type: z.literal("job_finished"),
     payload: z.discriminatedUnion("outcome", [
       z.object({ outcome: z.literal("succeeded"), usage: JobUsageSchema }).strict(),
@@ -104,7 +119,9 @@ export const JobFinishedEventSchema = z
           reason: WorkerFailureReasonSchema,
           usage: JobUsageSchema,
           /** The agent's answer when it wasn't valid. Stored for admins, never sent to browsers. */
-          rawResult: untrustedText(MAX_RAW_RESULT_LENGTH).optional(),
+          rawResult: untrustedText(MAX_RAW_RESULT_BYTES)
+            .refine((text) => jsonBytes(text) <= MAX_RAW_RESULT_BYTES, "is too large")
+            .optional(),
         })
         .strict(),
     ]),
@@ -124,7 +141,7 @@ export type JobEvent = z.infer<typeof JobEventSchema>;
  * again is safe: those already stored are skipped. An empty list only renews the lease.
  */
 export const JobEventsRequestSchema = z
-  .object({ leaseId: z.uuid(), events: z.array(JobEventSchema).max(100) })
+  .object({ leaseId: IdSchema, events: z.array(JobEventSchema).max(100) })
   .strict()
   .refine(
     ({ events }) => events.every((event, i) => event.seq === (events[0]?.seq ?? 0) + i),

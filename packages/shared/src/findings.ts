@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { IdSchema } from "./ids";
 import { untrustedText } from "./text";
 
 /** Most severe first. */
@@ -10,8 +11,11 @@ export const FINDING_STATUSES = ["open", "fixing", "fixed", "ignored"] as const;
 export const FindingStatusSchema = z.enum(FINDING_STATUSES);
 export type FindingStatus = z.infer<typeof FindingStatusSchema>;
 
-/** A job that reports more than this has failed (`invalid_output`). */
-export const MAX_FINDINGS_PER_JOB = 500;
+/**
+ * A job that reports more than this has failed (`invalid_output`). All of them are saved in one
+ * transaction, which must stay well below its 5 s limit even when every text is at its longest.
+ */
+export const MAX_FINDINGS_PER_JOB = 200;
 
 /** One finding as the agent reports it. Every text field is untrusted (see untrustedText). */
 export const AgentFindingSchema = z
@@ -39,7 +43,7 @@ export type Finding = z.infer<typeof FindingSchema>;
 /** Paged by an exclusive id cursor. */
 export const FindingListQuerySchema = z
   .object({
-    cursor: z.uuid().optional(),
+    cursor: IdSchema.optional(),
     limit: z.coerce.number().int().min(1).max(100).default(50),
     severity: FindingSeveritySchema.optional(),
     status: FindingStatusSchema.optional(),

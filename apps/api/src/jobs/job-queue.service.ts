@@ -29,6 +29,7 @@ interface Connection {
 export class JobQueueService implements OnApplicationShutdown {
   private readonly logger = new Logger("JobQueue");
   private connection: Connection | undefined;
+  private closed = false;
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -37,6 +38,7 @@ export class JobQueueService implements OnApplicationShutdown {
 
   /** Rejects when Redis doesn't take the job within ENQUEUE_TIMEOUT_MS. */
   async add(jobId: string): Promise<void> {
+    if (this.closed) throw new Error("The job queue is closed");
     const connection = (this.connection ??= this.connect());
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -62,6 +64,7 @@ export class JobQueueService implements OnApplicationShutdown {
   }
 
   async onApplicationShutdown(): Promise<void> {
+    this.closed = true;
     const connection = this.connection;
     this.connection = undefined;
     if (!connection) return;

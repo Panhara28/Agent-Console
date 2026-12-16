@@ -1,7 +1,8 @@
 import { z } from "zod";
+import { IdSchema } from "./ids";
 
 /** Path parameter for /repositories/:id. Our own uuid v7, never GitHub's numeric id. */
-export const RepositoryIdParamSchema = z.uuid();
+export const RepositoryIdParamSchema = IdSchema;
 
 /**
  * Which GitHub repository to connect. The characters are GitHub's own, so neither value can
@@ -51,7 +52,7 @@ export const REPOSITORY_STATUSES = ["active", "disabled"] as const;
 /** Oldest first (uuid v7 order), paged by an exclusive id cursor. */
 export const RepositoryListQuerySchema = z
   .object({
-    cursor: z.uuid().optional(),
+    cursor: IdSchema.optional(),
     limit: z.coerce.number().int().min(1).max(100).default(50),
     status: z.enum(REPOSITORY_STATUSES).optional(),
   })

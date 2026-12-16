@@ -122,13 +122,29 @@ describe("route access conventions", () => {
         return "x";
       }
     }
-    @Module({ controllers: [OutsideController, InsideController, ClassWorkerController] })
+    @Controller(["internal/several", "several"])
+    class SeveralPathsController {
+      @WorkerOnly()
+      @Get()
+      read(): string {
+        return "x";
+      }
+    }
+    @Module({
+      controllers: [
+        OutsideController,
+        InsideController,
+        ClassWorkerController,
+        SeveralPathsController,
+      ],
+    })
     class WorkerRoutesModule {}
     expect((await violationsFor([WorkerRoutesModule])).sort()).toEqual([
       "ClassWorkerController.read: @WorkerOnly() at class level",
       "InsideController.admin: @WorkerOnly() and the /internal/ path must go together",
       "InsideController.open: @WorkerOnly() and the /internal/ path must go together",
       "OutsideController.read: @WorkerOnly() and the /internal/ path must go together",
+      "SeveralPathsController.read: several paths on one route; this scan checks only one",
     ]);
   });
 

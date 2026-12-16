@@ -1,8 +1,9 @@
 import { z } from "zod";
+import { IdSchema } from "./ids";
 import { EmailSchema, NewPasswordSchema, RoleSchema } from "./auth";
 
 /** Path parameter for /users/:id. User ids are uuid v7. */
-export const UserIdParamSchema = z.uuid();
+export const UserIdParamSchema = IdSchema;
 
 /** What the API returns about a user. Never includes the password hash. */
 export const UserSummarySchema = z
@@ -21,7 +22,7 @@ export const USER_STATUSES = ["active", "disabled"] as const;
 /** Admin user listing: oldest first (uuid v7 order), paged by an exclusive id cursor. */
 export const UserListQuerySchema = z
   .object({
-    cursor: z.uuid().optional(),
+    cursor: IdSchema.optional(),
     limit: z.coerce.number().int().min(1).max(100).default(50),
     role: RoleSchema.optional(),
     status: z.enum(USER_STATUSES).optional(),

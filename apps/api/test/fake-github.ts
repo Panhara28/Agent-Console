@@ -67,9 +67,14 @@ export class FakeGitHub {
     if (replaced) return replaced;
     const issuing = /^POST \/app\/installations\/(\d+)\/access_tokens$/.exec(call);
     if (issuing) {
-      const { repositories = [], repository_ids: ids = [] } = JSON.parse(String(init?.body)) as {
+      const {
+        repositories = [],
+        repository_ids: ids = [],
+        permissions,
+      } = JSON.parse(String(init?.body)) as {
         repositories?: string[];
         repository_ids?: number[];
+        permissions?: Record<string, string>;
       };
       const covered = [...this.repositories.values()].filter(
         (r) =>
@@ -84,6 +89,7 @@ export class FakeGitHub {
       return json(201, {
         token,
         expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+        permissions: { metadata: "read", ...permissions },
         repositories: covered.map(({ id, name }) => ({ id, name })),
       });
     }

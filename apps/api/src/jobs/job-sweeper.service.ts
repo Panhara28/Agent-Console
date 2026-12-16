@@ -3,7 +3,7 @@ import {
   Injectable,
   Logger,
   type OnApplicationBootstrap,
-  type OnApplicationShutdown,
+  type OnModuleDestroy,
 } from "@nestjs/common";
 import { APP_CONFIG } from "../config/config.module";
 import type { AppConfig } from "../config/env";
@@ -26,7 +26,7 @@ const PRUNE_BATCHES_PER_SWEEP = 10;
  * harmless when done twice.
  */
 @Injectable()
-export class JobSweeper implements OnApplicationBootstrap, OnApplicationShutdown {
+export class JobSweeper implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger("JobSweeper");
   private timer: NodeJS.Timeout | undefined;
   private running: Promise<void> | undefined;
@@ -48,7 +48,8 @@ export class JobSweeper implements OnApplicationBootstrap, OnApplicationShutdown
     this.timer.unref();
   }
 
-  async onApplicationShutdown(): Promise<void> {
+  /** Before the job queue closes. */
+  async onModuleDestroy(): Promise<void> {
     clearInterval(this.timer);
     await this.running;
   }

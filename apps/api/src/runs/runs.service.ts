@@ -108,6 +108,8 @@ export class RunsService {
       },
       {
         authorize: async (tx) => {
+          // Runs again after a deadlock, whose job was rolled back.
+          jobId = undefined;
           // Exclusive, so one user's starts are counted one after the other. Then the repository,
           // in the order every other change uses. Both come before the first plain read, which
           // fixes what the counts below can see.

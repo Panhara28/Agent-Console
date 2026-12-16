@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { inspect } from "node:util";
 import type { INestApplication, LoggerService } from "@nestjs/common";
-import { SourceTokenResponseSchema, StartJobResponseSchema } from "@agent-console/shared";
+import {
+  MAX_FINDINGS_PER_JOB,
+  SourceTokenResponseSchema,
+  StartJobResponseSchema,
+} from "@agent-console/shared";
 import type Redis from "ioredis";
 import request from "supertest";
 import { PrismaService } from "../src/prisma/prisma.service";
@@ -311,9 +315,36 @@ describe("/internal/jobs (e2e)", () => {
       );
     });
 
+    it("saves as many findings as a job may report, all at their largest", async () => {
+      const { jobId, leaseId, run } = await startedJob(app, github);
+      const wide = (length: number) => "\u6f22".repeat(length);
+      const largest = {
+        category: wide(100),
+        file: wide(1024),
+        title: wide(300),
+        exploitScenario: wide(8_000),
+        fix: wide(8_000),
+      };
+      // Straight into the table: one request holds only one finding of this size.
+      for (let from = 1; from <= MAX_FINDINGS_PER_JOB; from += 50) {
+        await prisma.jobEvent.createMany({
+          data: Array.from({ length: 50 }, (_, i) => ({
+            runId: run.id,
+            jobId,
+            seq: from + i,
+            type: "finding" as const,
+            payload: finding(from + i, { ...largest, line: from + i }).payload,
+          })),
+        });
+      }
+      await prisma.job.update({ where: { id: jobId }, data: { lastSeq: MAX_FINDINGS_PER_JOB } });
+      await send(jobId, leaseId, [succeeded(MAX_FINDINGS_PER_JOB + 1)]).expect(200);
+      expect(await prisma.finding.count({ where: { runId: run.id } })).toBe(MAX_FINDINGS_PER_JOB);
+    }, 30_000);
+
     it("a job that reports too many findings fails", async () => {
       const { jobId, leaseId, run } = await startedJob(app, github);
-      const total = 501;
+      const total = MAX_FINDINGS_PER_JOB + 1;
       for (let from = 1; from <= total; from += 100) {
         const count = Math.min(100, total - from + 1);
         const batch = Array.from({ length: count }, (_, i) =>

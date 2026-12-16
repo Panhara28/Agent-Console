@@ -66,6 +66,15 @@ describe("security reviews and runs (e2e)", () => {
     expect(audits).toEqual([{ action: "run.requested", actorId: userId }]);
   });
 
+  it("an id in uppercase works like the stored one", async () => {
+    const repositoryId = await newRepository();
+    const { cookie } = await operator();
+    const res = await requestReview(app, repositoryId.toUpperCase(), cookie).expect(202);
+    expect(RunSchema.parse(res.body).repositoryId).toBe(repositoryId);
+    const job = await prisma.job.findFirstOrThrow({ where: { run: { repositoryId } } });
+    await asWorker(app, `/internal/jobs/${job.id.toUpperCase()}/start`).expect(200);
+  });
+
   it("needs a session, an operator role, an idempotency key and an empty body", async () => {
     const repositoryId = await newRepository();
     await requestReview(app, repositoryId).expect(401);

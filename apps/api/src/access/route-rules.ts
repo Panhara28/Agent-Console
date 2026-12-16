@@ -61,6 +61,8 @@ export interface RouteInfo {
   path: string;
   /** The effective rule (handler first, then class), or undefined when there is none. */
   rule: AccessRule | undefined;
+  /** The controller or handler has several paths, of which `path` holds only the first. */
+  hasSeveralPaths: boolean;
   /** @AllowPendingPasswordChange() on the handler. */
   allowsPendingPasswordChange: boolean;
   /** The same marker on the controller class, which is never allowed. */
@@ -113,6 +115,9 @@ export function listRoutes(
         route: `${metatype.name}.${name}`,
         method,
         path: joinPath(Reflect.getMetadata(PATH_METADATA, metatype), handlerPath),
+        hasSeveralPaths: [Reflect.getMetadata(PATH_METADATA, metatype), handlerPath].some(
+          Array.isArray,
+        ),
         rule: reflector.getAllAndOverride<AccessRule | undefined>(ACCESS_RULE, [handler, metatype]),
         allowsPendingPasswordChange: Boolean(
           reflector.get<unknown>(ALLOW_PENDING_PASSWORD_CHANGE, handler),
@@ -177,6 +182,9 @@ export function findRouteRuleViolations(
       violations.push(
         `${route}: @SkipCsrf() without WebhookSignatureGuard or @WorkerOnly() on the handler`,
       );
+    }
+    if (info.hasSeveralPaths) {
+      violations.push(`${route}: several paths on one route; this scan checks only one`);
     }
     if ((rule?.kind === "worker") !== info.path.startsWith("/internal/")) {
       violations.push(`${route}: @WorkerOnly() and the /internal/ path must go together`);

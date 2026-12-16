@@ -1,6 +1,7 @@
 import { z } from "zod";
+import { IdSchema } from "./ids";
 
-export const RunIdParamSchema = z.uuid();
+export const RunIdParamSchema = IdSchema;
 
 export const RUN_TYPES = ["security_review"] as const;
 export const RunTypeSchema = z.enum(RUN_TYPES);
@@ -72,9 +73,9 @@ export type Run = z.infer<typeof RunSchema>;
 /** Newest first (uuid v7 order), paged by an exclusive id cursor. */
 export const RunListQuerySchema = z
   .object({
-    cursor: z.uuid().optional(),
+    cursor: IdSchema.optional(),
     limit: z.coerce.number().int().min(1).max(100).default(50),
-    repositoryId: z.uuid().optional(),
+    repositoryId: IdSchema.optional(),
     status: RunStatusSchema.optional(),
   })
   .strict();

@@ -174,12 +174,16 @@ describe("job queue and sweeper (e2e)", () => {
     expect(await prisma.idempotencyKey.count({ where: { userId } })).toBe(1);
   });
 
-  it("a failing step doesn't stop the others", async () => {
-    const { jobId } = await startedJob(app, github);
-    jest.spyOn(prisma.idempotencyKey, "findMany").mockRejectedValue(new Error("down"));
-    jest.spyOn(app.get(JobQueueService), "add").mockRejectedValue(new Error("down"));
-    await queuedJob(app, github);
+  it("a failing step doesn't stop the later ones", async () => {
+    const add = jest.spyOn(app.get(JobQueueService), "add").mockRejectedValueOnce(new Error("x"));
+    const { jobId } = await queuedJob(app, github);
+    const running = await startedJob(app, github);
+    const sweep = jest.spyOn(prisma.job, "findMany").mockRejectedValueOnce(new Error("down"));
     await sweeper.sweep(new Date(Date.now() + 10 * 60_000));
-    expect((await jobRow(jobId)).status).toBe("failed");
+    expect(sweep.mock.calls.length).toBeGreaterThan(1);
+    // The first step, expired leases, failed; adding jobs to the queue still happened.
+    expect((await jobRow(running.jobId)).status).toBe("running");
+    expect(add).toHaveBeenLastCalledWith(jobId);
+    expect(await queuedInRedis(jobId)).toBe(1);
   });
 });

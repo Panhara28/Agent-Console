@@ -1,4 +1,10 @@
-import { JobEventsRequestSchema, JobQueuePayloadSchema } from "./jobs";
+import {
+  JobEventsRequestSchema,
+  JobIdParamSchema,
+  JobQueuePayloadSchema,
+  MAX_JOB_EVENTS,
+  MAX_RAW_RESULT_BYTES,
+} from "./jobs";
 
 const leaseId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 const usage = { turns: 1, inputTokens: 1, outputTokens: 1, costUsd: 0.01 };
@@ -44,6 +50,23 @@ describe("JobEventsRequestSchema", () => {
     expect(accepts(events)).toBe(false);
   });
 
+  it("a job that used up its events can still report the end", () => {
+    expect(accepts([log(MAX_JOB_EVENTS), done(MAX_JOB_EVENTS + 1)])).toBe(true);
+    expect(accepts([log(MAX_JOB_EVENTS + 1)])).toBe(false);
+    expect(accepts([done(MAX_JOB_EVENTS + 2)])).toBe(false);
+  });
+
+  it("limits the raw answer by its size in the request, not by its length", () => {
+    const failed = (rawResult: string) => [
+      { ...done(1), payload: { outcome: "failed", reason: "invalid_output", usage, rawResult } },
+    ];
+    const fits = MAX_RAW_RESULT_BYTES - 2;
+    expect(accepts(failed("x".repeat(fits)))).toBe(true);
+    expect(accepts(failed("\u6f22".repeat(Math.floor(fits / 3))))).toBe(true);
+    expect(accepts(failed("\u6f22".repeat(Math.ceil(fits / 3) + 1)))).toBe(false);
+    expect(accepts(failed("\n".repeat(fits / 2 + 1)))).toBe(false);
+  });
+
   it("accepts text with emoji", () => {
     expect(accepts([log(1, "ok 👍")])).toBe(true);
   });
@@ -53,5 +76,11 @@ describe("JobQueuePayloadSchema", () => {
   it("holds a job id and nothing else", () => {
     expect(JobQueuePayloadSchema.safeParse({ jobId: leaseId }).success).toBe(true);
     expect(JobQueuePayloadSchema.safeParse({ jobId: leaseId, token: "x" }).success).toBe(false);
+  });
+});
+
+describe("ids", () => {
+  it("are lowercased, as they are stored", () => {
+    expect(JobIdParamSchema.parse(leaseId.toUpperCase())).toBe(leaseId);
   });
 });

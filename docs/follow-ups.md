@@ -136,7 +136,11 @@ A human changes these in the env example file (the agent can't edit it):
 - [x] **Prune expired `IdempotencyKey` rows** (3b, with the queue sweeper, in small batches by id; `expiresAt` is indexed). Done in `job-sweeper.service.ts`.
 - [ ] Add an empty `WORKER_API_TOKEN=` to the env example file, with a comment: api and worker only; at least 32 characters; empty turns agent jobs off.
 - [ ] Block `/internal/` at the reverse proxy before the 3b API is deployed (`docs/deploy-notes.md`).
-- [ ] Prune old `JobEvent` rows and `Job.rawResult`: nothing deletes them yet.
+- [ ] **Before 3e:** prune old `JobEvent` rows and `Job.rawResult`: nothing deletes them yet. One job can store up to `MAX_JOB_EVENTS` (5,000) events.
+- [ ] **Decide: queued reviews of a disabled user.** They still start today (at most three). Failing them needs a new `FailureReason` value, which is a schema change (3b security review #5).
+- [ ] 3c: the worker cuts `rawResult` with `jsonBytes` to `MAX_RAW_RESULT_BYTES`, and stops sending logs before `MAX_JOB_EVENTS`. The prompt asks for at most `MAX_FINDINGS_PER_JOB` (200) findings, most severe first.
+- [ ] 3d: the live stream must not present the findings of an unfinished or failed job as results: `JobEvent` holds them too.
+- [ ] 3e: take the cost from the gateway. Until then `costUsd` is what the worker reports, and 0 for a job the API ended.
 - [ ] **`Idempotency-Key` on `POST /users`.** Left out on purpose: hashing the body would store a fast, crackable hash of the initial password. A retried create still answers 409 "email taken" for a user that was in fact created. It needs a keyed hash (HMAC with a server secret) or a hash that leaves the password out.
 - [ ] Phase 4 web: generate the key when the user submits, and reuse it when retrying after a 503 or a 409 `idempotency_in_flight` (honouring `Retry-After`), a 504 or a network error.
 

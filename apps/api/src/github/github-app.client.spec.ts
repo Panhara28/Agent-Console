@@ -225,6 +225,7 @@ describe("GitHubAppClient", () => {
     });
 
     it.each([
+      ["doesn't say what it can do", { [TOKENS]: () => issueToken() }],
       ["covers another repository", { [TOKENS]: () => issueToken({ repositories: [{ id: 10 }] }) }],
       [
         "can do more than read contents",

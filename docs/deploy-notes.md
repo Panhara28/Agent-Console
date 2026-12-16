@@ -119,7 +119,7 @@ A request that repeats a key waits up to 3 s for the first one and holds a datab
 
 Adds the tables `Run`, `Job`, `JobEvent` and `Finding`, and a nullable `runId` on `PullRequest`. In this order:
 
-1. **Block `/internal/` at the reverse proxy**, before anything else. Those routes are for the worker, which reaches the API over a private network. The bearer token is the second barrier, not the only one.
+1. **Block `/internal/` at the reverse proxy**, before anything else. Those routes are for the worker, which reaches the API over a private network. Match the path without regard to case, because the API does too (nginx: `location ~* ^/internal(/|$) { return 404; }`), and check that `/INTERNAL/` is blocked as well. The bearer token is the second barrier, not the only one.
 2. Run the migration. Adding the foreign key copies `PullRequest` and blocks writes to it meanwhile. A webhook that waits too long fails, so redeliver failed deliveries from the GitHub App's settings afterwards.
 3. **Re-run the app user's grants** (see "Database users").
 4. Deploy the API.

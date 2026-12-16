@@ -277,8 +277,9 @@ export class GitHubAppClient {
       });
       if (!issued.token) throw new GitHubError("unavailable");
       token = issued.token;
+      const permissions = issued.permissions ?? {};
       // GitHub adds metadata: read to every token.
-      const tooMuch = Object.entries(issued.permissions ?? {}).some(
+      const tooMuch = Object.entries(permissions).some(
         ([permission, level]) => !["contents", "metadata"].includes(permission) || level !== "read",
       );
       const { data } = await this.request("GET /repos/{owner}/{repo}", {
@@ -289,6 +290,7 @@ export class GitHubAppClient {
       const found = RepositorySchema.parse(data);
       if (
         tooMuch ||
+        permissions.contents !== "read" ||
         issued.repositoryIds?.length !== 1 ||
         issued.repositoryIds[0] !== repositoryId ||
         found.id !== repositoryId
