@@ -1,5 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { once } from "node:events";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import type { Socket } from "node:net";
 import type { HealthResponse } from "@agent-console/shared";
 import { z } from "zod";
@@ -298,13 +300,22 @@ async function pipe(answer: Response, res: ServerResponse, signal: AbortSignal) 
   if (!answer.body || !answer.headers.get("content-type")?.startsWith("text/event-stream")) {
     throw new HttpError(502, "Anthropic's answer is not an event stream");
   }
-  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
-  try {
-    for await (const chunk of answer.body as unknown as AsyncIterable<Uint8Array>) {
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  });
+  const count = new Transform({
+    transform(chunk: Buffer, _encoding, done) {
       reader.push(chunk);
-      if (!res.write(chunk)) await once(res, "drain", { signal });
-    }
-    res.end();
+      done(null, chunk);
+    },
+  });
+  try {
+    // With the stream's own backpressure; it ends the answer, or fails when either side goes.
+    await pipeline(Readable.fromWeb(answer.body as WebReadableStream<Uint8Array>), count, res, {
+      signal,
+    });
   } catch {
     // The client left, the job ended, or the connection to Anthropic broke.
     res.destroy();

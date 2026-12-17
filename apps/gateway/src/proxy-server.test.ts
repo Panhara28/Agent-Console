@@ -207,7 +207,8 @@ describe("the proxy", () => {
   });
 
   it("sends what it checked when a field is there twice", async () => {
-    const body = JSON.stringify(RECORDED).replace("{", '{"model":"claude-fable-5-2",');
+    // The same key twice: JSON.parse keeps the last, which is the checked one.
+    const body = `{"model":"claude-fable-5-2",${JSON.stringify(RECORDED).slice(1)}`;
     await (await post(body)).text();
     expect(anthropic.received[0]?.body.model).toBe("claude-opus-5-5");
   });
