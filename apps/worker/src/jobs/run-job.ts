@@ -4,6 +4,8 @@ import {
   MAX_RAW_RESULT_BYTES,
   type StartJobResponse,
   type WorkerFailureReason,
+  type NotReviewed,
+  type SourceCheck,
 } from "@agent-console/shared";
 import {
   type AgentEvent,
@@ -13,7 +15,6 @@ import {
 } from "../agent/agent-runner.js";
 import { parseReviewResult } from "../agent/review-result.js";
 import type { Log } from "../log.js";
-import type { NotReviewed, SourceCheck } from "../source/check-source.js";
 import { type GitHubSource, type Source, SourceError } from "../source/github-source.js";
 import { cutToJsonBytes } from "../text.js";
 import { type ApiClient, ApiConflictError, ApiUnavailableError } from "./api-client.js";

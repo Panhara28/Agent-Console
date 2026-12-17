@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { AgentRunner } from "../src/agent/agent-runner.js";
 import { readClaudeStream } from "../src/agent/claude-stream.js";
-import { checkSource } from "../src/source/check-source.js";
+import { checkSource } from "../../sandbox/src/check-source.js";
 import { withUnpacked } from "./git-fixture.js";
 
 export type Recording =

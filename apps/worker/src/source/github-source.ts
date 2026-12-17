@@ -1,4 +1,4 @@
-import type { SourceTokenResponse } from "@agent-console/shared";
+import type { SourceEntry, SourceTokenResponse } from "@agent-console/shared";
 import { z } from "zod";
 import { BodyTooLargeError, deadline, type Fetch, readBody } from "../http.js";
 import type { Log } from "../log.js";
@@ -33,14 +33,6 @@ export class SourceError extends Error {
     super(message);
     this.name = "SourceError";
   }
-}
-
-export interface SourceEntry {
-  /** Untrusted text, relative to the repository's root. */
-  path: string;
-  kind: "file" | "link" | "submodule";
-  /** Git's blob hash (for a submodule, the commit). */
-  sha: string;
 }
 
 export interface Source {
