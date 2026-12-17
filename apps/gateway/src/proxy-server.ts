@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { once } from "node:events";
+import type { Socket } from "node:net";
 import type { HealthResponse } from "@agent-console/shared";
 import { z } from "zod";
 import { HttpError, readJson, sendJson } from "./http.js";
@@ -71,6 +72,9 @@ export function createProxyServer(options: ProxyOptions): Server {
 }
 
 class Proxy {
+  /** Connections with a request running. */
+  private readonly busy = new WeakSet<Socket>();
+
   constructor(private readonly options: ProxyOptions) {}
 
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -78,14 +82,18 @@ class Proxy {
       sendJson(res, 200, { status: "ok" } satisfies HealthResponse);
       return;
     }
-    const gone = new AbortController();
-    const leave = () => gone.abort();
-    // A response that waits behind another one on the same connection gets no "close" itself.
+    // One request at a time on each connection, as the CLI sends them. Pipelined requests would
+    // each wait for a connection that may already be gone.
     const { socket } = req;
-    socket.once("close", leave);
+    if (this.busy.has(socket)) {
+      socket.destroy();
+      return;
+    }
+    this.busy.add(socket);
+    const gone = new AbortController();
     res.once("close", () => {
-      socket.off("close", leave);
-      leave();
+      this.busy.delete(socket);
+      gone.abort();
     });
     res.on("error", () => undefined);
     try {
@@ -127,11 +135,13 @@ class Proxy {
     const credential = req.headers["x-api-key"];
     const job = this.options.registry.find(typeof credential === "string" ? credential : undefined);
     if (!job) throw refuse("ended");
-    const upstream = { betas: allowedBetas(req), signal: AbortSignal.any([gone, job.signal]) };
+    const betas = allowedBetas(req);
 
-    // Before the body is read, so a job can't fill the memory.
+    // Before the body is read, so a job can't fill the memory. The job's signal is joined only
+    // now: refused requests must not add up on it.
     const refusal = job.enter();
     if (refusal) throw this.refused(job, refusal);
+    const upstream = { betas, signal: AbortSignal.any([gone, job.signal]) };
     const stopReading = () => req.destroy();
     upstream.signal.addEventListener("abort", stopReading, { once: true });
     try {

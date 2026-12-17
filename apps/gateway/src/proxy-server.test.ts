@@ -178,7 +178,7 @@ describe("the proxy", () => {
     await until("the connection is closed", () => closed);
   });
 
-  it("stops every request of a connection that closes", async () => {
+  it("closes a connection that pipelines requests, and stops the one running", async () => {
     let running = 0;
     anthropic.answer = (res) => {
       running++;
@@ -189,10 +189,21 @@ describe("the proxy", () => {
       `POST /v1/messages HTTP/1.1\r\nHost: x\r\nx-api-key: ${credential}\r\n` +
       `anthropic-version: 2023-06-01\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
     const socket = connect(Number(new URL(url).port), "127.0.0.1");
+    let closed = false;
+    socket.on("close", () => (closed = true)).on("error", () => undefined);
     socket.write(one.repeat(3));
-    await until("all are sent", () => running === 3);
-    socket.destroy();
-    await until("all are stopped", () => running === 0);
+    await until("the connection is closed", () => closed);
+    await until("nothing runs", () => running === 0);
+    expect(anthropic.received.length).toBeLessThanOrEqual(1);
+  });
+
+  it("serves requests one after another on one connection", async () => {
+    const body = JSON.stringify({ ...RECORDED, max_tokens: 1 });
+    for (let i = 0; i < 12; i++) {
+      const res = await post(body, { headers: { connection: "keep-alive" } });
+      expect(await res.text()).toContain("message_stop");
+    }
+    expect(anthropic.received).toHaveLength(12);
   });
 
   it("sends what it checked when a field is there twice", async () => {

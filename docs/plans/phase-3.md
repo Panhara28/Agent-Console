@@ -314,6 +314,7 @@ Built as follows, where the plan left it open:
 - The body is written again from the parsed value, so what was checked is what is sent. The CLI's `metadata` (a device and a session id) and all other headers are left out.
 - A request that Anthropic refuses isn't counted. Anything unclear (a broken stream, a client that leaves, a job that ends) counts as its whole reservation.
 - A body may hold at most 50,000 JSON values, counted before it is parsed: checking millions of tiny ones used up the memory and ended the process (found in the security review).
+- One request at a time on each connection, as the CLI sends them: a connection that pipelines is closed. Short timeouts for connections that send nothing, and each refusal reason is logged once per job.
 - The gateway refuses an OAuth token as its key, and the secrets of other components in its environment.
 
 **3e-2: broker, image and extractor**
