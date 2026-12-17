@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "disableBypassPermissionsMode": "disable",
+    "deny": [
+      "Bash",
+      "Edit",
+      "Write",
+      "NotebookEdit",
+      "WebFetch",
+      "WebSearch",
+      "Read(//work/repo/**/*.png)",
+      "Read(//work/repo/**/*.jpg)",
+      "Read(//work/repo/**/*.jpeg)",
+      "Read(//work/repo/**/*.gif)",
+      "Read(//work/repo/**/*.webp)",
+      "Read(//work/repo/**/*.pdf)"
+    ]
+  },
+  "disableAllHooks": true
+}

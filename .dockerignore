@@ -1,0 +1,18 @@
+# Images build from the repo root (deploy.yml). Keep secrets and local state out of the context.
+**/node_modules
+**/dist
+**/.next
+**/coverage
+**/.turbo
+.git
+.github
+.claude
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+secrets
+deploy
+docs
+**/*.log

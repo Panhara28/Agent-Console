@@ -330,6 +330,15 @@ Built as follows, where the plan left it open:
    - header types and extensions it doesn't know: refused
 3. Our agent kit for the image. Sandbox, broker, gateway and worker Dockerfiles (pinned CLI version). The gateway gets a memory limit and a matching `--max-old-space-size`.
 
+Built as follows, where the plan left it open:
+
+- The broker gives the image only the job type and its clamped limits. The sandbox's entry point refuses any other argument, and the CLI's own arguments will be built inside the image from the kit's files (3e-3), so neither the worker nor the broker can choose a flag.
+- The broker's answer wraps every sandbox line (`{"t":"out"}`), so a line the sandbox writes can't pass for the broker's end-of-job line with its cost. Its API: `GET /slot`, and `POST /jobs/:id` with the input as body and the lines as the answer; closing the connection ends the job.
+- The per-job credential reaches `docker run` through the environment of the `docker` process, never its arguments, so a process list doesn't show it.
+- The sandbox's first line is a `SandboxSourceMessage` (`packages/shared/src/sandbox.ts`). The commit in the archive's global header must be the job's commit.
+- The CLI is installed with `npm ci` from `apps/sandbox/kit/cli/package-lock.json`, outside the workspace, so every package is checked against its hash. Managed settings in the image turn off bypass mode, hooks, every write and shell tool, and `Read` of images and PDFs.
+- Tried with real Docker (runc, on a laptop): a job through the broker unpacked and checked a `git archive`, and its container and network were removed after it. From a job's network only the gateway answered; the internet, the host, the broker's port and DNS didn't. Still to be done under `runsc` on the VM, in the 3e-3 isolation tests.
+
 **3e-3: runner, isolation and budgets**
 
 1. `ClaudeCliRunner` and the argument builder. Seen while recording the CLI in 3e-1:

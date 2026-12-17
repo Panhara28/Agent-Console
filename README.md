@@ -51,13 +51,15 @@ GitHub setup (secrets, branch protection, environments) and server setup are the
 
 ### Layout
 
-| Path              | What it is                               |
-| ----------------- | ---------------------------------------- |
-| `apps/web`        | Next.js (App Router) dashboard           |
-| `apps/api`        | NestJS API, Prisma (MySQL)               |
-| `apps/worker`     | Agent job runner (ES module)             |
-| `apps/gateway`    | Model gateway for the sandboxes (3e)     |
-| `packages/shared` | zod schemas and types shared by all apps |
+| Path              | What it is                                |
+| ----------------- | ----------------------------------------- |
+| `apps/web`        | Next.js (App Router) dashboard            |
+| `apps/api`        | NestJS API, Prisma (MySQL)                |
+| `apps/worker`     | Agent job runner (ES module)              |
+| `apps/gateway`    | Model gateway for the sandboxes (3e)      |
+| `apps/broker`     | Starts one sandbox per job (3e)           |
+| `apps/sandbox`    | The sandbox image: extractor and kit (3e) |
+| `packages/shared` | zod schemas and types shared by all apps  |
 
 ### First run
 

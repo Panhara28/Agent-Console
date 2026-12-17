@@ -1,0 +1,8 @@
+{
+  "name": "agent-console-sandbox-cli",
+  "private": true,
+  "description": "The pinned Claude Code CLI for the sandbox image. Installed with npm ci from the lockfile, so every package is checked against its integrity hash.",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.348"
+  }
+}
