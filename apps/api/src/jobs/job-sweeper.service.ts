@@ -9,7 +9,7 @@ import { APP_CONFIG } from "../config/config.module";
 import type { AppConfig } from "../config/env";
 import { PrismaService } from "../prisma/prisma.service";
 import { JobDispatcher } from "./job-dispatcher.service";
-import { REQUEUE_AFTER_MS, START_DEADLINE_MS } from "./job-policy";
+import { JOB_LOG_RETENTION_MS, REQUEUE_AFTER_MS, START_DEADLINE_MS } from "./job-policy";
 import { JobsService } from "./jobs.service";
 
 /** Null turns the timer off; tests call sweep() themselves. */
@@ -21,7 +21,8 @@ export const PRUNE_BATCH = 500;
 const PRUNE_BATCHES_PER_SWEEP = 10;
 
 /**
- * Repairs what a crash or a Redis outage leaves behind, and deletes expired idempotency keys.
+ * Repairs what a crash or a Redis outage leaves behind, and deletes what is kept for a limited time:
+ * expired idempotency keys, and the logs of old jobs.
  * Safe to run in several API processes at once: every step checks again under a lock, or is
  * harmless when done twice.
  */
@@ -62,6 +63,8 @@ export class JobSweeper implements OnApplicationBootstrap, OnModuleDestroy {
       await this.step("adding jobs to the queue", () => this.requeue(now));
     }
     await this.step("pruning idempotency keys", () => this.pruneIdempotencyKeys(now));
+    await this.step("pruning job events", () => this.pruneJobEvents(now));
+    await this.step("pruning raw results", () => this.pruneRawResults(now));
   }
 
   private async step(name: string, run: () => Promise<void>): Promise<void> {
@@ -147,5 +150,40 @@ export class JobSweeper implements OnApplicationBootstrap, OnModuleDestroy {
       });
       if (expired.length < PRUNE_BATCH) return;
     }
+  }
+
+  /**
+   * From the oldest event on, so it never searches the table. It stops at a batch without old
+   * events: jobs overlap by their time limit at most, so nothing waits behind it for long.
+   */
+  private async pruneJobEvents(now: Date): Promise<void> {
+    const before = new Date(now.getTime() - JOB_LOG_RETENTION_MS);
+    for (let batch = 0; batch < PRUNE_BATCHES_PER_SWEEP; batch++) {
+      const oldest = await this.prisma.jobEvent.findMany({
+        orderBy: { id: "asc" },
+        take: PRUNE_BATCH,
+        select: { id: true, createdAt: true, job: { select: { finishedAt: true } } },
+      });
+      // No job runs for days. One without an end is broken, and must not keep the rest.
+      const due = oldest.filter((event) => (event.job.finishedAt ?? event.createdAt) <= before);
+      if (due.length === 0) return;
+      await this.prisma.jobEvent.deleteMany({ where: { id: { in: due.map(({ id }) => id) } } });
+      if (oldest.length < PRUNE_BATCH) return;
+    }
+  }
+
+  /** By id, because an update that searches would lock every job it reads. */
+  private async pruneRawResults(now: Date): Promise<void> {
+    const before = new Date(now.getTime() - JOB_LOG_RETENTION_MS);
+    const old = await this.prisma.job.findMany({
+      where: { status: "failed", finishedAt: { lte: before }, rawResult: { not: null } },
+      take: JOBS_PER_SWEEP,
+      select: { id: true },
+    });
+    if (old.length === 0) return;
+    await this.prisma.job.updateMany({
+      where: { id: { in: old.map(({ id }) => id) } },
+      data: { rawResult: null },
+    });
   }
 }
