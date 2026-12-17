@@ -56,6 +56,8 @@ const BLOCK = 512;
 const NAME_BYTES = 255;
 /** As Linux: more links in one path is treated as a loop. */
 const MAX_LINK_HOPS = 40;
+/** Path parts followed while checking all the links of one archive. Honest repositories use few. */
+const MAX_LINK_STEPS = 1_000_000;
 /** Owner may read and write; group and others read. The executable bit is kept, nothing else. */
 const FILE_MODE = 0o644;
 const DIRECTORY_MODE = 0o755;
@@ -370,23 +372,42 @@ class Extractor {
    * entries is in the root, so this finds every link that leads outside it.
    */
   private checkLinks(): void {
+    let steps = 0;
     for (const [path, target] of this.links) {
-      const resolved = path.split("/").slice(0, -1);
-      const queue = target.split("/");
+      // prefixes[i] is the resolved path up to part i, or null once it is longer than any entry
+      // can be: no link can be there. Each step is then a short concatenation, never a join.
+      const prefixes: (string | null)[] = [];
+      const push = (part: string) => {
+        const previous = prefixes.at(-1);
+        prefixes.push(
+          previous === undefined
+            ? part
+            : previous === null || previous.length + 1 + part.length > this.limits.pathBytes
+              ? null
+              : `${previous}/${part}`,
+        );
+      };
+      for (const part of path.split("/").slice(0, -1)) push(part);
+      const stack = target.split("/").reverse();
       let hops = 0;
-      for (let part = queue.shift(); part !== undefined; part = queue.shift()) {
+      for (let part = stack.pop(); part !== undefined; part = stack.pop()) {
+        // For the whole archive: many links that point through each other could otherwise keep
+        // the sandbox busy for most of the job's time (found in the security review).
+        if (++steps > MAX_LINK_STEPS) throw new ArchiveError("The links take too long to check");
         if (part === "" || part === ".") continue;
         if (part === "..") {
-          if (resolved.length === 0) throw new ArchiveError("A link points outside the repository");
-          resolved.pop();
+          if (prefixes.length === 0) throw new ArchiveError("A link points outside the repository");
+          prefixes.pop();
           continue;
         }
-        resolved.push(part);
-        const next = this.links.get(resolved.join("/"));
+        push(part);
+        const key = prefixes.at(-1);
+        const next = key === null || key === undefined ? undefined : this.links.get(key);
         if (next === undefined) continue;
         if (++hops > MAX_LINK_HOPS) throw new ArchiveError("Links form a loop");
-        resolved.pop();
-        queue.unshift(...next.split("/"));
+        prefixes.pop();
+        const parts = next.split("/");
+        for (let i = parts.length - 1; i >= 0; i--) stack.push(parts[i] ?? "");
       }
     }
   }

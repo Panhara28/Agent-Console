@@ -123,6 +123,30 @@ describe("the broker", () => {
     expect(docker.ran("rm", "--force", "--volumes", `ac-job-${JOB_ID}`)).toBe(true);
   });
 
+  it("starts nothing more when the worker leaves during setup", async () => {
+    const worker = new AbortController();
+    gateway.onRegister = async () => {
+      worker.abort();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    };
+    await post("x", { signal: worker.signal }).catch(() => undefined);
+    for (let i = 0; i < 200 && !gateway.ended; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(gateway.ended).toBe(true);
+    expect(docker.spawnEnv).toBeUndefined();
+    expect(docker.ran("network", "create")).toBe(false);
+  });
+
+  it("ends a silent sandbox at its time limit even if docker kill does nothing", async () => {
+    await start("process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)");
+    docker.failOn = "kill";
+    const started = Date.now();
+    const query = QUERY.replace("timeLimitSeconds=30", "timeLimitSeconds=1");
+    const all = await lines(await post("x", { query }));
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(all.at(-1)).toMatchObject({ t: "end", reason: "time_limit" });
+    expect(docker.child?.killed).toBe(true);
+  });
+
   it("counts the whole budget when the gateway can't say what a job cost", async () => {
     gateway.failEnd = true;
     const all = await lines(await post("x"));

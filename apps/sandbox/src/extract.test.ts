@@ -120,6 +120,25 @@ describe("extractSource", () => {
       await refused(repo(link("one", "two"), link("two", "../x")), /outside/);
     });
 
+    it("refuses links that take too long to check", async () => {
+      // Each link climbs down and back up a long path before it reaches the next one: every
+      // limit holds, but checking them all took minutes before the work was capped.
+      const climb = `${"a/".repeat(200)}${"../".repeat(200)}`;
+      // In chains of 30, below the limit of 40 links in one path.
+      // The targets are longer than the header's field, so each goes in an extended header.
+      const links = Array.from({ length: 3_000 }, (_, i) => [
+        {
+          name: "PaxHeader",
+          type: "x",
+          data: pax({ linkpath: (i + 1) % 30 === 0 ? `${climb}f` : `${climb}k${i + 1}` }),
+        },
+        link(`k${i}`, ""),
+      ]).flat();
+      const started = Date.now();
+      await refused(repo(...links, file("f")), /take too long/);
+      expect(Date.now() - started).toBeLessThan(10_000);
+    });
+
     it("refuses links that form a loop", async () => {
       await refused(repo(link("a", "b"), link("b", "a")), /loop/);
     });

@@ -42,8 +42,11 @@ export class FakeGateway implements GatewayControl {
   registered: { jobId: string; maxCostUsd: number; timeLimitSeconds: number } | undefined;
   ended = false;
   failEnd = false;
+  /** Runs while registering: a test can make the worker leave then. */
+  onRegister: (() => Promise<void>) | undefined;
   async register(jobId: string, maxCostUsd: number, timeLimitSeconds: number) {
     this.registered = { jobId, maxCostUsd, timeLimitSeconds };
+    await this.onRegister?.();
     return "acj_job-credential";
   }
   async usage() {

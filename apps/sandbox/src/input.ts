@@ -37,13 +37,18 @@ export async function readInput(
   limits: InputLimits = INPUT_LIMITS,
 ): Promise<{ input: SandboxInput; tarball: Readable }> {
   const chunks = stream[Symbol.asyncIterator]();
-  let pending = Buffer.alloc(0);
+  let pending: Buffer = Buffer.alloc(0);
+  // Joined once there are enough bytes, not on every chunk.
   const fill = async (size: number) => {
-    while (pending.length < size) {
+    const parts: Buffer[] = [pending];
+    let length = pending.length;
+    while (length < size) {
       const next = await chunks.next();
       if (next.done) throw new InputError("The input ended early");
-      pending = Buffer.concat([pending, next.value]);
+      parts.push(next.value);
+      length += next.value.length;
     }
+    pending = Buffer.concat(parts);
   };
   await fill(4);
   const length = pending.readUInt32BE(0);

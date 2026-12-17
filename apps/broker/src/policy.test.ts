@@ -1,4 +1,4 @@
-import { clamp, networkArguments, runArguments } from "./policy.js";
+import { clamp, engineSupported, networkArguments, runArguments } from "./policy.js";
 import { JOB_ID } from "./testing/fakes.js";
 
 const request = {
@@ -24,6 +24,8 @@ describe("the sandbox's arguments", () => {
     expect(value("--pids-limit")).toEqual(["256"]);
     expect(value("--add-host")).toEqual(["gateway:10.99.0.2"]);
     expect(args).toContain("--read-only");
+    expect(args).toContain("--init");
+    expect(value("--pull")).toEqual(["never"]);
     expect(value("--tmpfs").every((mount) => /nosuid,nodev,noexec,size=/.test(mount))).toBe(true);
   });
 
@@ -82,5 +84,13 @@ describe("clamp", () => {
     ).toEqual(request);
     const less = { ...request, maxTurns: 5, maxCostUsd: 1, timeLimitSeconds: 60 };
     expect(clamp(less)).toEqual(less);
+  });
+});
+
+describe("engineSupported", () => {
+  it("needs Docker Engine 28 or later", () => {
+    for (const ok of ["28.0.0", "29.10.2", "30.1.0\n"]) expect(engineSupported(ok)).toBe(true);
+    for (const old of ["27.5.1", "25.0.3", "", "unknown", "v29"])
+      expect(engineSupported(old)).toBe(false);
   });
 });

@@ -74,6 +74,9 @@ export const BrokerJobQuerySchema = z
   .strict();
 export type BrokerJobQuery = z.infer<typeof BrokerJobQuerySchema>;
 
+/** The longest line the broker passes on from a sandbox. */
+export const MAX_SANDBOX_LINE_BYTES = 1024 * 1024;
+
 export const BrokerSlotSchema = z.object({ free: z.boolean() }).strict();
 
 const brokerUsage = z
@@ -87,7 +90,7 @@ const brokerUsage = z
 
 export const BrokerLineSchema = z.discriminatedUnion("t", [
   /** One line the sandbox wrote. Untrusted. */
-  z.object({ t: z.literal("out"), line: z.string() }).strict(),
+  z.object({ t: z.literal("out"), line: z.string().max(MAX_SANDBOX_LINE_BYTES) }).strict(),
   /** The cost so far, from the gateway. */
   z.object({ t: z.literal("usage"), usage: brokerUsage }).strict(),
   z

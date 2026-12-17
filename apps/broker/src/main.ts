@@ -2,6 +2,7 @@ import { ConfigError, type BrokerConfig, loadConfig } from "./config.js";
 import { dockerCli } from "./docker.js";
 import { gatewayControl } from "./gateway-client.js";
 import { logToStdout as log } from "./log.js";
+import { engineSupported } from "./policy.js";
 import { removeOrphans } from "./sandbox-job.js";
 import { createBrokerServer } from "./server.js";
 
@@ -27,6 +28,13 @@ const { server, running } = createBrokerServer({
   gatewayContainer: config.gatewayContainer,
   log,
 });
+
+// Isolation depends on the engine's version: refuse to start on one that is too old.
+const engine = await dockerCli.run(["version", "--format", "{{.Server.Version}}"]).catch(() => "");
+if (!engineSupported(engine)) {
+  log("error", "Docker Engine 28 or later is required", { engine: engine.slice(0, 40) });
+  process.exit(1);
+}
 
 const sweep = () =>
   removeOrphans(dockerCli, config.gatewayContainer, running, log).catch(() =>

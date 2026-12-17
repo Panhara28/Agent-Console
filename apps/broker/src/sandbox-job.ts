@@ -40,6 +40,10 @@ export async function* runSandboxJob(
   // An object: the timer changes it, which narrowing can't see.
   const state: { reason: "exited" | "time_limit" | "failed" } = { reason: "failed" };
   let exitCode: number | null = null;
+  // A worker that leaves during setup: nothing more is started (found in the security review).
+  const stopIfLeft = () => {
+    if (signal.aborted) throw new Error("The worker left");
+  };
   try {
     // Longer than the job: the container is stopped first, and its last requests must be counted.
     const credential = await gateway.register(
@@ -47,8 +51,11 @@ export async function* runSandboxJob(
       request.maxCostUsd,
       request.timeLimitSeconds + STOP_SECONDS,
     );
+    stopIfLeft();
     await docker.run(networkArguments(jobId));
+    stopIfLeft();
     await docker.run(["network", "connect", network, options.gatewayContainer]);
+    stopIfLeft();
     const gatewayIp = await docker.run([
       "inspect",
       "--format",
@@ -56,6 +63,7 @@ export async function* runSandboxJob(
       options.gatewayContainer,
     ]);
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(gatewayIp)) throw new Error("No gateway address");
+    stopIfLeft();
 
     const child = docker.spawn(runArguments(request, options.settings, gatewayIp), {
       ANTHROPIC_API_KEY: credential,
@@ -64,12 +72,19 @@ export async function* runSandboxJob(
       child.once("close", (code) => resolve(code));
       child.once("error", () => resolve(null));
     });
-    const kill = () => void docker.run(["kill", container], 15_000).catch(() => undefined);
+    // Ending the `docker run` client ends the output, and with it the loop below, so the cleanup
+    // removes the container at once: whether `docker kill` works or not, and even if the daemon
+    // hangs. A container created after that can't spend: the cleanup ends its credential.
+    const kill = () => {
+      child.kill("SIGKILL");
+      void docker.run(["kill", container], 15_000).catch(() => undefined);
+    };
     const timer = setTimeout(() => {
       state.reason = "time_limit";
       kill();
     }, request.timeLimitSeconds * 1000);
     signal.addEventListener("abort", kill, { once: true });
+    if (signal.aborted) kill();
     child.stderr?.resume();
     child.stdin?.on("error", () => undefined);
     void pumpInput(input, child.stdin, kill);
@@ -121,23 +136,28 @@ async function cleanUp(
   { docker, gateway, gatewayContainer, log }: SandboxJobOptions,
 ): Promise<{ usage: JobUsage; known: boolean }> {
   const { container, network } = names(jobId);
-  const steps: [string, string[]][] = [
-    ["container", ["rm", "--force", "--volumes", container]],
-    ["network link", ["network", "disconnect", "--force", network, gatewayContainer]],
-    ["network", ["network", "rm", network]],
-  ];
-  for (const [what, args] of steps) {
-    await docker
-      .run(args, 30_000)
-      .catch(() => log("warn", `removing a job's ${what} failed`, { jobId }));
-  }
-  try {
-    return { usage: await gateway.end(jobId), known: true };
-  } catch {
-    log("error", "the gateway couldn't say what a job cost: its whole budget counts", { jobId });
-    const usage = { turns: 0, inputTokens: 0, outputTokens: 0, costUsd: request.maxCostUsd };
-    return { usage, known: false };
-  }
+  const remove = (what: string, args: string[]) =>
+    docker.run(args, 30_000).then(
+      () => true,
+      () => {
+        log("warn", `removing a job's ${what} failed`, { jobId });
+        return false;
+      },
+    );
+  await remove("container", ["rm", "--force", "--volumes", container]);
+  // Before the networks: from here on, nothing the job started can spend.
+  const result = await gateway.end(jobId).then(
+    (usage) => ({ usage, known: true }),
+    () => null,
+  );
+  // Once more, for a container the daemon created after the first try.
+  await remove("container", ["rm", "--force", "--volumes", container]);
+  await remove("network link", ["network", "disconnect", "--force", network, gatewayContainer]);
+  await remove("network", ["network", "rm", network]);
+  if (result) return result;
+  log("error", "the gateway couldn't say what a job cost: its whole budget counts", { jobId });
+  const usage = { turns: 0, inputTokens: 0, outputTokens: 0, costUsd: request.maxCostUsd };
+  return { usage, known: false };
 }
 
 async function pumpInput(

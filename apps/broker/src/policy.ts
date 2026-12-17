@@ -1,4 +1,4 @@
-import type { BrokerJobQuery } from "@agent-console/shared";
+import { type BrokerJobQuery, MAX_SANDBOX_LINE_BYTES } from "@agent-console/shared";
 
 // Fixed in code: the worker can ask for less, never for more (docs/plans/phase-3.md).
 
@@ -24,7 +24,7 @@ export const GATEWAY_PORT = 4200;
 /** The sandbox's input: file list and compressed tarball. */
 export const MAX_INPUT_BYTES = 140 * 1024 * 1024;
 /** One line of the sandbox's output. A longer one ends the job. */
-export const MAX_LINE_BYTES = 1024 * 1024;
+export const MAX_LINE_BYTES = MAX_SANDBOX_LINE_BYTES;
 export const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 /** After the time limit: to stop the container, destroy it and read the cost. */
 export const STOP_SECONDS = 10;
@@ -66,6 +66,11 @@ export function runArguments(
   return [
     "run",
     "--interactive",
+    // Never fetched at job time: only the image the VM was given.
+    "--pull",
+    "never",
+    // Reaps the processes the CLI's subagents leave.
+    "--init",
     "--name",
     container,
     "--label",
@@ -127,4 +132,15 @@ export function networkArguments(jobId: string): string[] {
     "com.docker.network.bridge.gateway_mode_ipv4=isolated",
     network,
   ];
+}
+
+/**
+ * Docker Engine 28 or later: older ones ignore `gateway_mode_ipv4=isolated`, and before 26 an
+ * internal network still forwarded DNS queries (CVE-2024-29018).
+ */
+export const MIN_ENGINE_MAJOR = 28;
+
+export function engineSupported(version: string): boolean {
+  const match = /^(\d+)\.\d+\.\d+/.exec(version.trim());
+  return match !== null && Number(match[1]) >= MIN_ENGINE_MAJOR;
 }
