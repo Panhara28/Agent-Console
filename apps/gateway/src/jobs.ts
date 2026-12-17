@@ -32,6 +32,7 @@ export class GatewayJob {
   private parallel = 0;
   private inputTokens = 0;
   private outputTokens = 0;
+  private readonly logged = new Set<Refusal>();
 
   constructor(private readonly maxMicros: number) {}
 
@@ -49,6 +50,13 @@ export class GatewayJob {
     this.requests++;
     this.parallel++;
     return null;
+  }
+
+  /** True once for each reason, so a sandbox can't fill the log. */
+  isNewRefusal(reason: Refusal): boolean {
+    if (this.logged.has(reason)) return false;
+    this.logged.add(reason);
+    return true;
   }
 
   leave(): void {

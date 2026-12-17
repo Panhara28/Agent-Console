@@ -39,3 +39,8 @@ export const MAX_ACTIVE_JOBS = 10;
 
 /** About the model's whole context in plain text. */
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
+/**
+ * Objects, lists and their members in one body. Millions of empty ones fit in MAX_BODY_BYTES, and
+ * checking them would use up the memory. A long session needs a few thousand.
+ */
+export const MAX_JSON_VALUES = 50_000;

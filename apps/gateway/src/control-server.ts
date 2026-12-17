@@ -9,7 +9,7 @@ import { HttpError, readJson, sendJson } from "./http.js";
 import type { JobRegistry } from "./jobs.js";
 import type { Log } from "./log.js";
 
-const MAX_BODY_BYTES = 4 * 1024;
+const BODY_LIMITS = { maxBytes: 4 * 1024, maxValues: 100 };
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
@@ -42,7 +42,7 @@ async function handle(
     throw new HttpError(401, "unauthorized");
   }
   if (req.method === "POST" && req.url === "/jobs") {
-    const body = RegisterGatewayJobRequestSchema.safeParse(await readJson(req, MAX_BODY_BYTES));
+    const body = RegisterGatewayJobRequestSchema.safeParse(await readJson(req, BODY_LIMITS));
     if (!body.success) throw new HttpError(400, "invalid_request");
     const credential = registry.register(body.data);
     if (credential === null) throw new HttpError(409, "job_refused");

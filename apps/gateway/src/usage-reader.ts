@@ -1,17 +1,19 @@
 import { z } from "zod";
 import type { TokenUsage } from "./pricing.js";
 
-const count = z.number().int().min(0).nullish();
-// Not strict: the API may add fields.
+const count = z.number().int().min(0);
+// Not strict: the API may add fields. A count that must be there and isn't makes the cost unknown.
 const usageSchema = z.object({
-  input_tokens: count,
-  cache_creation_input_tokens: count,
-  cache_read_input_tokens: count,
-  output_tokens: count,
+  input_tokens: count.nullish(),
+  cache_creation_input_tokens: count.nullish(),
+  cache_read_input_tokens: count.nullish(),
+  output_tokens: count.nullish(),
 });
+const startUsage = usageSchema.extend({ input_tokens: count });
+const finalUsage = usageSchema.extend({ output_tokens: count });
 const eventSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("message_start"), message: z.object({ usage: usageSchema }) }),
-  z.object({ type: z.literal("message_delta"), usage: usageSchema }),
+  z.object({ type: z.literal("message_start"), message: z.object({ usage: startUsage }) }),
+  z.object({ type: z.literal("message_delta"), usage: finalUsage }),
   z.object({ type: z.literal("message_stop") }),
 ]);
 

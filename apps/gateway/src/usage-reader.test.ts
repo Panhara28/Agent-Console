@@ -23,6 +23,8 @@ describe("UsageReader", () => {
     ["without the last event", start + delta],
     ["without final counts", start + stop],
     ["without a start", delta + stop],
+    ["without an input count", sse("message_start", { message: { usage: {} } }) + delta + stop],
+    ["without an output count", start + sse("message_delta", { usage: {} }) + stop],
     ["with an error", start + text + sse("error", { error: {} })],
     [
       "with counts that make no sense",

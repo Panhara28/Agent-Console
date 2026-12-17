@@ -5,7 +5,7 @@ import { z } from "zod";
 import { HttpError, readJson, sendJson } from "./http.js";
 import type { GatewayJob, JobRegistry, Refusal } from "./jobs.js";
 import type { Log } from "./log.js";
-import { ALLOWED_BETAS, ANTHROPIC_VERSION, MAX_BODY_BYTES } from "./policy.js";
+import { ALLOWED_BETAS, ANTHROPIC_VERSION, MAX_BODY_BYTES, MAX_JSON_VALUES } from "./policy.js";
 import { costMicros, worstCaseMicros } from "./pricing.js";
 import {
   CountTokensRequestSchema,
@@ -21,7 +21,7 @@ const COUNT_TOKENS = "/v1/messages/count_tokens";
 const EXTRA_INPUT_TOKENS = 2_000;
 /** Anthropic calls its count an estimate. */
 const COUNT_MARGIN = 1.1;
-const MAX_ERROR_BYTES = 64 * 1024;
+const BODY_LIMITS = { maxBytes: MAX_BODY_BYTES, maxValues: MAX_JSON_VALUES };
 
 export interface ProxyOptions {
   registry: JobRegistry;
@@ -37,6 +37,7 @@ interface Upstream {
   signal: AbortSignal;
 }
 
+const ErrorSchema = z.object({ error: z.object({ type: z.string().regex(/^[a-z_]{1,50}$/) }) });
 const CountSchema = z.object({ input_tokens: z.number().int().min(0) });
 
 const REFUSALS: Record<Refusal, [number, string]> = {
@@ -55,7 +56,16 @@ const refuse = (refusal: Refusal) => new HttpError(...REFUSALS[refusal]);
  */
 export function createProxyServer(options: ProxyOptions): Server {
   const proxy = new Proxy(options);
-  const server = createServer((req, res) => void proxy.handle(req, res));
+  // Only the sandbox connects. A connection that sends nothing must not keep others out for long.
+  const server = createServer(
+    {
+      headersTimeout: 10_000,
+      requestTimeout: 60_000,
+      keepAliveTimeout: 5_000,
+      connectionsCheckingInterval: 5_000,
+    },
+    (req, res) => void proxy.handle(req, res),
+  );
   server.maxConnections = 64;
   return server;
 }
@@ -69,7 +79,14 @@ class Proxy {
       return;
     }
     const gone = new AbortController();
-    res.once("close", () => gone.abort());
+    const leave = () => gone.abort();
+    // A response that waits behind another one on the same connection gets no "close" itself.
+    const { socket } = req;
+    socket.once("close", leave);
+    res.once("close", () => {
+      socket.off("close", leave);
+      leave();
+    });
     res.on("error", () => undefined);
     try {
       await this.forward(req, res, gone.signal);
@@ -114,12 +131,11 @@ class Proxy {
 
     // Before the body is read, so a job can't fill the memory.
     const refusal = job.enter();
-    if (refusal) {
-      this.options.log("warn", "request refused", { reason: refusal });
-      throw refuse(refusal);
-    }
+    if (refusal) throw this.refused(job, refusal);
+    const stopReading = () => req.destroy();
+    upstream.signal.addEventListener("abort", stopReading, { once: true });
     try {
-      const body = await readJson(req, MAX_BODY_BYTES);
+      const body = await readJson(req, BODY_LIMITS);
       if (path === COUNT_TOKENS) {
         parse(CountTokensRequestSchema, body);
         const inputTokens = await this.count(body, { ...upstream, path });
@@ -129,8 +145,14 @@ class Proxy {
       const request = parse(MessagesRequestSchema, body);
       await this.messages(job, request, body as object, res, { ...upstream, path });
     } finally {
+      upstream.signal.removeEventListener("abort", stopReading);
       job.leave();
     }
+  }
+
+  private refused(job: GatewayJob, reason: Refusal): HttpError {
+    if (job.isNewRefusal(reason)) this.options.log("warn", "requests are refused", { reason });
+    return refuse(reason);
   }
 
   private async messages(
@@ -162,10 +184,7 @@ class Proxy {
       micros = worst(Math.ceil(inputTokens * COUNT_MARGIN));
       reservation = job.reserve(micros);
     }
-    if (!reservation) {
-      this.options.log("warn", "request refused", { reason: "cost_limit" });
-      throw refuse(job.ended ? "ended" : "cost_limit");
-    }
+    if (!reservation) throw this.refused(job, job.ended ? "ended" : "cost_limit");
 
     // From here on, anything unclear counts as the whole reservation.
     try {
@@ -231,17 +250,11 @@ class Proxy {
       await answer.body?.cancel();
       throw new HttpError(502, "Anthropic refused the gateway's credential");
     }
-    const text = await answer.text();
-    let body: unknown;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      body = undefined;
-    }
-    if (body === undefined || text.length > MAX_ERROR_BYTES) {
-      throw new HttpError(answer.status, "Anthropic answered with an error", headers);
-    }
-    sendJson(res, answer.status, body, headers);
+    // The type only: Anthropic's text can name the organization or its limits.
+    const error = ErrorSchema.safeParse(await answer.json().catch(() => null));
+    const type = error.success ? error.data.error.type : "api_error";
+    const message = `Anthropic answered with status ${answer.status}`;
+    sendJson(res, answer.status, { type: "error", error: { type, message } }, headers);
   }
 }
 

@@ -1,5 +1,6 @@
-import type { Server, ServerResponse } from "node:http";
-import { JobRegistry } from "./jobs.js";
+import { request, type Server, type ServerResponse } from "node:http";
+import { connect } from "node:net";
+import { type GatewayJob, JobRegistry } from "./jobs.js";
 import { MAX_BODY_BYTES, MAX_JOB_PARALLEL_REQUESTS } from "./policy.js";
 import { createProxyServer } from "./proxy-server.js";
 import { RECORDED } from "./recorded-request.js";
@@ -13,6 +14,8 @@ import {
   STREAM_COST_USD,
   until,
 } from "./test-support.js";
+
+const { jest } = import.meta;
 
 describe("the proxy", () => {
   const anthropic = new FakeAnthropic();
@@ -137,6 +140,61 @@ describe("the proxy", () => {
     expect(anthropic.received).toHaveLength(0);
   });
 
+  it.each(["messages", "content", "tools"])(
+    "refuses a body with millions of small values in %s before checking it",
+    async (where) => {
+      const values = `[${"{},".repeat(1_300_000)}{}]`;
+      const body = { ...RECORDED, [where]: "HERE", ...(where === "content" ? nested : {}) };
+      const json = JSON.stringify(body).replace('"HERE"', values);
+      for (const path of ["/v1/messages", "/v1/messages/count_tokens"]) {
+        const started = performance.now();
+        const res = await post(json, { path });
+        expect(res.status).toBe(400);
+        expect(await res.text()).toContain("too many values");
+        expect(performance.now() - started).toBeLessThan(1_500);
+      }
+    },
+  );
+  const nested = { content: undefined, messages: [{ role: "user", content: "HERE" }] };
+
+  it("logs a refusal once, however often it happens", async () => {
+    const found = registry.find(credential);
+    for (let i = 0; i < MAX_JOB_PARALLEL_REQUESTS; i++) found?.enter();
+    for (let i = 0; i < 5; i++) expect((await post()).status).toBe(429);
+    expect(logs).toHaveLength(1);
+  });
+
+  it("stops reading a body when the job ends", async () => {
+    let closed = false;
+    const req = request(`${url}/v1/messages`, {
+      method: "POST",
+      headers: { "x-api-key": credential, "anthropic-version": "2023-06-01" },
+    });
+    req.on("error", () => undefined).on("close", () => (closed = true));
+    const enter = jest.spyOn(registry.find(credential) as GatewayJob, "enter");
+    req.write("{");
+    await until("the request is being read", () => enter.mock.calls.length === 1);
+    registry.end(JOB_ID);
+    await until("the connection is closed", () => closed);
+  });
+
+  it("stops every request of a connection that closes", async () => {
+    let running = 0;
+    anthropic.answer = (res) => {
+      running++;
+      res.once("close", () => running--);
+    };
+    const body = JSON.stringify({ ...RECORDED, max_tokens: 1 });
+    const one =
+      `POST /v1/messages HTTP/1.1\r\nHost: x\r\nx-api-key: ${credential}\r\n` +
+      `anthropic-version: 2023-06-01\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`;
+    const socket = connect(Number(new URL(url).port), "127.0.0.1");
+    socket.write(one.repeat(3));
+    await until("all are sent", () => running === 3);
+    socket.destroy();
+    await until("all are stopped", () => running === 0);
+  });
+
   it("sends what it checked when a field is there twice", async () => {
     const body = JSON.stringify(RECORDED).replace("{", '{"model":"claude-fable-5-2",');
     await (await post(body)).text();
@@ -216,7 +274,7 @@ describe("the proxy", () => {
   });
 
   it("doesn't count a request that Anthropic refused, and passes the answer on", async () => {
-    const error = { type: "error", error: { type: "rate_limit_error", message: "slow down" } };
+    const error = { type: "error", error: { type: "rate_limit_error", message: "org-detail" } };
     anthropic.answer = (res) => {
       res.writeHead(429, { "Content-Type": "application/json", "Retry-After": "7" });
       res.end(JSON.stringify(error));
@@ -224,7 +282,10 @@ describe("the proxy", () => {
     const res = await post();
     expect(res.status).toBe(429);
     expect(res.headers.get("retry-after")).toBe("7");
-    expect(await res.json()).toEqual(error);
+    expect(await res.json()).toEqual({
+      type: "error",
+      error: { type: "rate_limit_error", message: "Anthropic answered with status 429" },
+    });
     expect(usage()?.costUsd).toBe(0);
   });
 

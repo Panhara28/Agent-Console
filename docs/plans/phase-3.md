@@ -313,11 +313,12 @@ Built as follows, where the plan left it open:
 - The lists in `apps/gateway/src/policy.ts` and `request-schema.ts` come from requests of the pinned CLI, recorded against a fake API. A new CLI version can need changes there: record again. `recorded-request.ts` keeps the shape for the tests.
 - The body is written again from the parsed value, so what was checked is what is sent. The CLI's `metadata` (a device and a session id) and all other headers are left out.
 - A request that Anthropic refuses isn't counted. Anything unclear (a broken stream, a client that leaves, a job that ends) counts as its whole reservation.
+- A body may hold at most 50,000 JSON values, counted before it is parsed: checking millions of tiny ones used up the memory and ended the process (found in the security review).
 - The gateway refuses an OAuth token as its key, and the secrets of other components in its environment.
 
 **3e-2: broker, image and extractor**
 
-1. Broker (`apps/broker`). It spawns the `docker` CLI with an argument array, so no extra package. One job at a time, orphan cleanup.
+1. Broker (`apps/broker`). It spawns the `docker` CLI with an argument array, so no extra package. One job at a time, orphan cleanup. If it can't read a job's cost from the gateway (after a restart, for example), it reports the whole cap, never 0.
 2. Tarball extractor and file check (paths and blob hashes), with `export-ignore`, `export-subst` and LFS pointer tests, and hostile archives:
    - path traversal, including encoded and Unicode variants, and absolute paths
    - chains of symbolic and hard links that point outside, and entries written through a link
@@ -326,7 +327,7 @@ Built as follows, where the plan left it open:
    - sparse files; device, FIFO and socket entries
    - truncated archives, zip bombs, and headers that lie about sizes
    - header types and extensions it doesn't know: refused
-3. Our agent kit for the image. Sandbox, broker, gateway and worker Dockerfiles (pinned CLI version).
+3. Our agent kit for the image. Sandbox, broker, gateway and worker Dockerfiles (pinned CLI version). The gateway gets a memory limit and a matching `--max-old-space-size`.
 
 **3e-3: runner, isolation and budgets**
 
