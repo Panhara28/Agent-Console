@@ -59,3 +59,46 @@ export const SandboxSourceMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("archive_rejected"), reason: z.string().max(300) }).strict(),
 ]);
 export type SandboxSourceMessage = z.infer<typeof SandboxSourceMessageSchema>;
+
+// The broker's API, for the worker. POST /jobs/:id takes the sandbox's input as its body and
+// answers with lines of BrokerLine: the container's output, wrapped, so the container can't write
+// a line that looks like the broker's own.
+
+export const BrokerJobQuerySchema = z
+  .object({
+    type: z.enum(["security_review"]),
+    maxTurns: z.coerce.number().int().positive(),
+    maxCostUsd: z.coerce.number().positive(),
+    timeLimitSeconds: z.coerce.number().int().positive(),
+  })
+  .strict();
+export type BrokerJobQuery = z.infer<typeof BrokerJobQuerySchema>;
+
+export const BrokerSlotSchema = z.object({ free: z.boolean() }).strict();
+
+const brokerUsage = z
+  .object({
+    turns: z.number().int().min(0),
+    inputTokens: z.number().int().min(0),
+    outputTokens: z.number().int().min(0),
+    costUsd: z.number().min(0),
+  })
+  .strict();
+
+export const BrokerLineSchema = z.discriminatedUnion("t", [
+  /** One line the sandbox wrote. Untrusted. */
+  z.object({ t: z.literal("out"), line: z.string() }).strict(),
+  /** The cost so far, from the gateway. */
+  z.object({ t: z.literal("usage"), usage: brokerUsage }).strict(),
+  z
+    .object({
+      t: z.literal("end"),
+      reason: z.enum(["exited", "time_limit", "failed"]),
+      exitCode: z.number().int().nullable(),
+      usage: brokerUsage,
+      /** False when the gateway couldn't say: the usage then counts the whole budget. */
+      usageKnown: z.boolean(),
+    })
+    .strict(),
+]);
+export type BrokerLine = z.infer<typeof BrokerLineSchema>;
