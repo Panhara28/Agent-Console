@@ -80,6 +80,20 @@ describe("the broker", () => {
     expect(all.filter((line) => line.t === "end")).toHaveLength(1);
   });
 
+  it("ends the job on a complete line that is too long in bytes", async () => {
+    await start("process.stdout.write('é'.repeat(600_000) + '\\n')");
+    const all = (await lines(await post("x"))).filter((line) => line.t !== "usage");
+    expect(all).toEqual([expect.objectContaining({ t: "end", reason: "failed" })]);
+  });
+
+  it("keeps characters that are split between chunks whole", async () => {
+    await start(
+      "process.stdout.write(Buffer.from([0xc3])); setTimeout(() => process.stdout.write(Buffer.from([0xa9, 0x61, 0x62, 0x0a])), 50)",
+    );
+    const out = (await lines(await post("x"))).filter((line) => line.t === "out");
+    expect(out).toEqual([{ t: "out", line: "éab" }]);
+  });
+
   it("gives the credential only through the environment, and cleans up", async () => {
     await lines(await post("x"));
     expect(docker.spawnEnv).toEqual({ ANTHROPIC_API_KEY: "acj_job-credential" });

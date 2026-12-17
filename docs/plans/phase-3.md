@@ -347,7 +347,7 @@ Built as follows, where the plan left it open:
    - An API error gives a `result` with `subtype: "success"`, the error as its text and exit code 1. It must fail the job.
    - `Read` sends an image or a PDF as an image or document block, which the gateway refuses. Keep those files from `Read`, or a repository with an image could stop its own review.
 2. The cost from the gateway, and the daily budgets in the API.
-3. Isolation tests (including the marker-file repository), docs and a human-run smoke test.
+3. Isolation tests (including the marker-file repository), docs and a human-run smoke test. The tests also check that `Read`, `Grep` and `Glob` can't reach `/proc/self/environ` or anything outside `/work/repo` (the managed settings deny them, but a list of denies can miss a path), and the smoke test checks `--init` under `runsc`.
 
 Real jobs stay off until the last of these PRs is merged and the infrastructure is approved.
 

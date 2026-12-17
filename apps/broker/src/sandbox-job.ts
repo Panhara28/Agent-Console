@@ -1,3 +1,4 @@
+import { StringDecoder } from "node:string_decoder";
 import type { BrokerLine, JobUsage } from "@agent-console/shared";
 import type { Docker } from "./docker.js";
 import type { GatewayControl } from "./gateway-client.js";
@@ -99,16 +100,23 @@ export async function* runSandboxJob(
     try {
       let output = 0;
       let rest = "";
+      // Keeps a character that is split between two chunks whole.
+      const decoder = new StringDecoder("utf8");
+      // Every line, complete or not: the worker refuses a longer one (found in the review).
+      const checked = (line: string) => {
+        if (Buffer.byteLength(line) > MAX_LINE_BYTES) throw new Error("A line is too long");
+        return line;
+      };
       for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
         output += chunk.length;
         if (output > MAX_OUTPUT_BYTES) throw new Error("The sandbox wrote too much");
-        const lines = (rest + chunk.toString("utf8")).split("\n");
-        rest = lines.pop() ?? "";
-        if (Buffer.byteLength(rest) > MAX_LINE_BYTES) throw new Error("A line is too long");
+        const lines = (rest + decoder.write(chunk)).split("\n");
+        rest = checked(lines.pop() ?? "");
         yield* pending.splice(0);
-        for (const line of lines) if (line !== "") yield { t: "out", line };
+        for (const line of lines) if (line !== "") yield { t: "out", line: checked(line) };
       }
-      if (rest !== "") yield { t: "out", line: rest };
+      rest += decoder.end();
+      if (rest !== "") yield { t: "out", line: checked(rest) };
       exitCode = await exited;
       if (state.reason !== "time_limit") state.reason = signal.aborted ? "failed" : "exited";
     } finally {
