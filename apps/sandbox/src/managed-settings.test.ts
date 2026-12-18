@@ -11,15 +11,46 @@ const readRules = settings.permissions.deny
   .map((rule) => /^Read\(\/(\/.*)\)$/.exec(rule)?.[1])
   .filter((path): path is string => path !== undefined);
 
-/** A glob of a rule, as a regular expression: `*` within a folder, `**` across folders. */
-const matcher = (glob: string) =>
-  new RegExp(
-    `^${glob
-      .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-      .split("**")
-      .map((part) => part.replace(/\*/g, "[^/]*"))
-      .join(".*")}$`,
-  );
+/** Whether one path segment matches a glob segment, where `*` is any run of characters. */
+function segmentMatches(glob: string, segment: string): boolean {
+  const parts = glob.split("*");
+  const first = parts[0] ?? "";
+  const last = parts[parts.length - 1] ?? "";
+  if (parts.length === 1) return glob === segment;
+  if (!segment.startsWith(first) || segment.length < first.length + last.length) return false;
+  if (!segment.endsWith(last)) return false;
+  let at = first.length;
+  for (const part of parts.slice(1, -1)) {
+    const found = segment.indexOf(part, at);
+    if (found === -1 || found + part.length > segment.length - last.length) return false;
+    at = found + part.length;
+  }
+  return true;
+}
+
+/** Whether a path matches a rule's glob: `*` within a folder, `**` for any number of folders. */
+function globMatches(glob: string[], path: string[]): boolean {
+  const [head, ...rest] = glob;
+  if (head === undefined) return path.length === 0;
+  if (head === "**") {
+    return globMatches(rest, path) || (path.length > 0 && globMatches(glob, path.slice(1)));
+  }
+  const [segment, ...after] = path;
+  return segment !== undefined && segmentMatches(head, segment) && globMatches(rest, after);
+}
+
+const denies = (glob: string, path: string) => globMatches(glob.split("/"), path.split("/"));
+
+describe("the test's glob matcher", () => {
+  it("matches as the CLI's rules do", () => {
+    expect(denies("/proc/**", "/proc/self/environ")).toBe(true);
+    expect(denies("/work/*", "/work/repo")).toBe(true); // the rule that once hid the repository
+    expect(denies("/work/repo/**/*.png", "/work/repo/a/b.png")).toBe(true);
+    expect(denies("/work/repo/**/*.png", "/work/repo/b.png")).toBe(true);
+    expect(denies("/work/repo/**/*.png", "/work/repo/src/app.ts")).toBe(false);
+    expect(denies("/etc/**", "/work/repo")).toBe(false);
+  });
+});
 
 describe("the kit's managed settings", () => {
   it("never deny the repository or a folder above it", () => {
@@ -28,7 +59,7 @@ describe("the kit's managed settings", () => {
     const folders = ["/work", REPOSITORY, `${REPOSITORY}/src`, `${REPOSITORY}/src/app.ts`];
     for (const rule of readRules) {
       for (const folder of folders) {
-        expect({ rule, folder, denied: matcher(rule).test(folder) }).toEqual({
+        expect({ rule, folder, denied: denies(rule, folder) }).toEqual({
           rule,
           folder,
           denied: false,

@@ -124,11 +124,32 @@ export async function startStack(): Promise<void> {
 /** Starts docker with the fake key in its environment only, never in its arguments. */
 process.env.ANTHROPIC_API_KEY = FAKE_API_KEY;
 
-export async function slotFree(): Promise<boolean> {
-  const res = await fetch(`http://127.0.0.1:${BROKER_PORT}/slot`, {
-    headers: { authorization: `Bearer ${BROKER_TOKEN}` },
+/**
+ * Whether the broker's sandbox slot is free. The test broker listens on loopback without TLS,
+ * like the job request below; a real worker reaches the broker over HTTPS with the private CA.
+ */
+export function slotFree(): Promise<boolean> {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        host: "127.0.0.1",
+        port: BROKER_PORT,
+        path: "/slot",
+        headers: { authorization: `Bearer ${BROKER_TOKEN}` },
+      },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => (body += chunk));
+        res.on("end", () =>
+          resolve(res.statusCode === 200 && (JSON.parse(body) as { free: boolean }).free === true),
+        );
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end();
   });
-  return res.ok && ((await res.json()) as { free: boolean }).free;
 }
 
 export interface JobQuery {
