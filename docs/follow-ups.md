@@ -158,6 +158,8 @@ A human changes these in the env example file (the agent can't edit it):
 - [x] 3e-3: the cost comes from the gateway, through the broker's end line. `Job.costFinal` says whether the gateway knew it; a job the API ended has `costFinal` false and counts its whole cap.
 - [ ] 3e-3 local only (2026-12-18): the sandbox VM, the private CA for the broker's TLS, and the VM's services in `deploy/` come later, by a human. Until then jobs run only on a developer's machine, with runc, for trusted repositories (`docs/local-sandbox.md`).
 - [ ] After the smoke test: look at the turns and cost of a real review of the test repository, and at the 60-turn limit again.
+- [ ] 3e-3 security review #1 (LOW): the API takes `costUsd` and `costFinal` as the worker reports them, so a compromised worker or broker could report $0 and get past the daily budgets. Both already hold more (the broker has the Docker socket). Later: have the gateway's count reach the API without passing through the worker, or clamp the stored cost to the job's cap.
+- [ ] 3e-3 security review #2 (LOW): the worker takes the last of any number of `result` lines; optionally fail a stream with more than a few.
 - [ ] **`Idempotency-Key` on `POST /users`.** Left out on purpose: hashing the body would store a fast, crackable hash of the initial password. A retried create still answers 409 "email taken" for a user that was in fact created. It needs a keyed hash (HMAC with a server secret) or a hash that leaves the password out.
 - [ ] Phase 4 web: generate the key when the user submits, and reuse it when retrying after a 503 or a 409 `idempotency_in_flight` (honouring `Retry-After`), a 504 or a network error.
 
