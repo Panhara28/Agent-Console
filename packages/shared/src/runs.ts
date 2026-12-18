@@ -64,7 +64,7 @@ export const RunSchema = z
     stage: RunStageSchema,
     /** The commit under review; null until the worker has asked for the source. */
     commitSha: z.string().nullable(),
-    /** Estimated by the agent's CLI. */
+    /** Counted by the model gateway, not reported by the agent. */
     costUsd: z.number(),
     failureReason: FailureReasonSchema.nullable(),
     createdAt: z.string(),

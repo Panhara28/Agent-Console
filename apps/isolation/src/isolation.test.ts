@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { release } from "node:os";
 import type { BrokerLine } from "@agent-console/shared";
@@ -283,10 +283,35 @@ describe("a running job", () => {
     const cmdline = await docker(["exec", container, "cat", "/proc/1/cmdline"]);
     expect(cmdline).toMatch(/docker-init|tini/);
     if (RUNTIME === "runsc") {
-      // gVisor's own kernel answers, not the host's. (dmesg would show it too, but the
-      // sandbox's user, without capabilities, may not read the kernel log.)
-      const inside = (await docker(["exec", container, "uname", "-r"])).trim();
-      expect({ kernel: inside }).not.toEqual({ kernel: release() });
+      // gVisor's own kernel answers, not the host's. The job's user has no capabilities and
+      // may not read the kernel log, so a reference container under the same runtime reads it
+      // as root with CAP_SYSLOG only: its log must name gVisor, and the job must run on the
+      // very same kernel (its /proc/version), which is not the host's.
+      const reference = await docker([
+        "run",
+        "--rm",
+        "--runtime",
+        "runsc",
+        "--network",
+        "none",
+        "--user",
+        "0",
+        "--cap-drop",
+        "ALL",
+        "--cap-add",
+        "SYSLOG",
+        "--entrypoint",
+        "sh",
+        IMAGES.sandbox,
+        "-c",
+        "dmesg; echo '--- version'; cat /proc/version",
+      ]);
+      const [kernelLog = "", referenceVersion = ""] = reference.split("--- version\n");
+      expect(kernelLog).toMatch(/gVisor/i);
+      const jobVersion = await docker(["exec", container, "cat", "/proc/version"]);
+      expect(jobVersion.trim()).toBe(referenceVersion.trim());
+      expect(jobVersion.trim()).not.toBe(readFileSync("/proc/version", "utf8").trim());
+      expect((await docker(["exec", container, "uname", "-r"])).trim()).not.toBe(release());
     }
   });
 
