@@ -154,8 +154,10 @@ A human changes these in the env example file (the agent can't edit it):
 - [x] 3d: the live stream must not present the findings of an unfinished or failed job as results: `JobEvent` holds them too. They are marked `provisional`, and the end of the run comes from the `Run` row.
 - [ ] Phase 4 web: close the event stream when a `run` message says `succeeded` or `failed`. On a 401, refresh the session once, then open a new stream. `EventSource` can't send `Last-Event-ID` on a new stream: use `fetch` to resume there, or skip the events already shown by their `id`.
 - [ ] Load test with 100 viewers of one run (BUILD_PROMPT). Each makes three small database reads per change, and every 5 seconds. Include viewers who keep replaying the largest possible run (about 40 MB) from the start, and decide whether opening streams needs a limit per minute (3d security review #5, LOW).
-- [ ] 3e-3: daily budgets of $30 per repository and $50 in total, enforced by the API (decided 2026-12-16: the gateway has no database and doesn't know the repository). Today only the limit per job exists.
-- [ ] 3e-3: take the cost from the gateway. Until then `costUsd` is what the worker reports, and 0 for a job the API ended.
+- [x] 3e-3: daily budgets of $30 per repository and $50 in total, by UTC day, enforced by the API under the one-row `BudgetLock` (`apps/api/src/jobs/budgets.ts`). Queued and running jobs, and jobs without a final cost, count their $5 cap.
+- [x] 3e-3: the cost comes from the gateway, through the broker's end line. `Job.costFinal` says whether the gateway knew it; a job the API ended has `costFinal` false and counts its whole cap.
+- [ ] 3e-3 local only (2026-12-18): the sandbox VM, the private CA for the broker's TLS, and the VM's services in `deploy/` come later, by a human. Until then jobs run only on a developer's machine, with runc, for trusted repositories (`docs/local-sandbox.md`).
+- [ ] After the smoke test: look at the turns and cost of a real review of the test repository, and at the 60-turn limit again.
 - [ ] **`Idempotency-Key` on `POST /users`.** Left out on purpose: hashing the body would store a fast, crackable hash of the initial password. A retried create still answers 409 "email taken" for a user that was in fact created. It needs a keyed hash (HMAC with a server secret) or a hash that leaves the password out.
 - [ ] Phase 4 web: generate the key when the user submits, and reuse it when retrying after a 503 or a 409 `idempotency_in_flight` (honouring `Retry-After`), a 504 or a network error.
 
