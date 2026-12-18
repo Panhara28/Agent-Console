@@ -48,13 +48,13 @@ The worker's Redis user is limited to the BullMQ keys, because Redis also holds 
 - The sandbox reaches only the model gateway: no GitHub, no package registries, no general DNS.
 - The gateway forwards only `POST /v1/messages` and its token-counting endpoint to `api.anthropic.com`, and replaces the per-job credential (sent as `x-api-key`) with the API key.
 - The gateway forwards only what it knows. A request body may hold only listed fields, ordinary client tools, and text, thinking and tool content blocks; anything else is refused. That excludes server-side web tools, code execution, remote MCP servers, URL and file sources (each a way out through Anthropic's servers), `fallbacks` and the advisor tool (they name another model), `speed` (a higher price), and whatever is added to the API later. `anthropic-beta` values are on a list too.
-- The gateway allows only an explicit list of models, from its own configuration, and refuses any other. The list is `claude-opus-5-5`; `claude-haiku-5-5` is added only if the pinned CLI needs it. It also refuses a request without `max_tokens` or with more than its cap (32,000). Both are checked on the parsed body, before anything is forwarded; the list and the cap are never taken from the sandbox.
+- The gateway allows only an explicit list of models, from its own configuration, and refuses any other. The list is `claude-opus-5-5`; `claude-haiku-5-5` isn't needed by the pinned CLI (recorded in 3e-1). It also refuses a request without `max_tokens` or with more than its cap (32,000). Both are checked on the parsed body, before anything is forwarded; the list and the cap are never taken from the sandbox.
 - The gateway enforces request, token and spend caps per job. Before it forwards a request it reserves the most that request can cost (its input, plus `max_tokens` of output), and refuses the request if that doesn't fit in what is left. So the $5 cap is never passed, also with requests in parallel. The CLI's own limits aren't enough: anything that runs in the sandbox could call the gateway directly, and the spike showed that `--max-turns` doesn't count a subagent's turns.
 - The worker reaches only `api.github.com`, `codeload.github.com`, the API, Redis and the broker. GitHub's tarball endpoint answers with a redirect to `codeload.github.com` (checked 2026-12-16), so that host is needed; the sandbox reaches neither.
 
-- **The gateway's control API** (register a job's credential, end it, read its cost) has a listener on a separate network that no sandbox joins, and needs the broker's credential. A test shows that a sandbox can't reach it.
-- **How the reservation is bounded:** text is priced by its size in bytes (a token is at least one byte) at the highest input rate that can apply, cache writes included. Inline images and documents are refused, because a small file can cost many tokens. Fields that change the price (`speed`, `service_tier`, `inference_geo`) are not on the list. If a response ends without its final usage, the whole reservation counts as spent. A restarted gateway knows no old credentials, so their jobs fail. If pricing by bytes stops honest reviews too early, 3e-1 may use the token-counting endpoint instead.
-- The pinned CLI may ask for more than 32,000 output tokens by default. 3e-1 checks that, and the image then sets the CLI's own output limit.
+- **The gateway's control API** (register a job's credential, end it, read its cost) listens on a Unix socket in a directory shared with the broker only, and needs the broker's credential. A sandbox has no network path to a socket. It isn't served on the port that sandboxes reach.
+- **How the reservation is bounded:** text is priced by its size in bytes (a token is at least one byte) at the highest input rate that can apply, cache writes included. Inline images and documents are refused, because a small file can cost many tokens. Fields that change the price (`speed`, `service_tier`, `inference_geo`) are not on the list. If a response ends without its final usage, the whole reservation counts as spent. A restarted gateway knows no old credentials, so their jobs fail. Bytes are far too high for most texts, so when that doesn't fit, the gateway asks Anthropic's token-counting endpoint (free) and reserves 10% more than its answer. Tokens that Anthropic doesn't count there could still pass the cap by a little; the next request is then refused.
+- The pinned CLI (2.1.348) asks for 128,000 output tokens by default, so the image sets `CLAUDE_CODE_MAX_OUTPUT_TOKENS=32000` (tried: it works). It uses only `claude-opus-5-5`.
 
 ### Per-job GitHub token
 
@@ -308,9 +308,18 @@ The human review of the sandbox section is done (2026-12-16). Four PRs, in this 
 
 1. `apps/gateway`: per-job credentials, the field, model and beta lists, the `max_tokens` cap, and the caps per job with a reservation before each request. Tests for each, against a fake Anthropic API.
 
+Built as follows, where the plan left it open:
+
+- The lists in `apps/gateway/src/policy.ts` and `request-schema.ts` come from requests of the pinned CLI, recorded against a fake API. A new CLI version can need changes there: record again. `recorded-request.ts` keeps the shape for the tests.
+- The body is written again from the parsed value, so what was checked is what is sent. The CLI's `metadata` (a device and a session id) and all other headers are left out.
+- A request that Anthropic refuses isn't counted. Anything unclear (a broken stream, a client that leaves, a job that ends) counts as its whole reservation.
+- A body may hold at most 50,000 JSON values, counted before it is parsed: checking millions of tiny ones used up the memory and ended the process (found in the security review).
+- One request at a time on each connection, as the CLI sends them: a connection that pipelines is closed. Short timeouts for connections that send nothing, and each refusal reason is logged once per job.
+- The gateway refuses an OAuth token as its key, and the secrets of other components in its environment.
+
 **3e-2: broker, image and extractor**
 
-1. Broker (`apps/broker`). It spawns the `docker` CLI with an argument array, so no extra package. One job at a time, orphan cleanup.
+1. Broker (`apps/broker`). It spawns the `docker` CLI with an argument array, so no extra package. One job at a time, orphan cleanup. If it can't read a job's cost from the gateway (after a restart, for example), it reports the whole cap, never 0.
 2. Tarball extractor and file check (paths and blob hashes), with `export-ignore`, `export-subst` and LFS pointer tests, and hostile archives:
    - path traversal, including encoded and Unicode variants, and absolute paths
    - chains of symbolic and hard links that point outside, and entries written through a link
@@ -319,11 +328,14 @@ The human review of the sandbox section is done (2026-12-16). Four PRs, in this 
    - sparse files; device, FIFO and socket entries
    - truncated archives, zip bombs, and headers that lie about sizes
    - header types and extensions it doesn't know: refused
-3. Our agent kit for the image. Sandbox, broker, gateway and worker Dockerfiles (pinned CLI version).
+3. Our agent kit for the image. Sandbox, broker, gateway and worker Dockerfiles (pinned CLI version). The gateway gets a memory limit and a matching `--max-old-space-size`.
 
 **3e-3: runner, isolation and budgets**
 
-1. `ClaudeCliRunner` and the argument builder.
+1. `ClaudeCliRunner` and the argument builder. Seen while recording the CLI in 3e-1:
+   - Subagents run in the background, and one run can then print more than one `result` line. The parser must take the last one, after the process ends.
+   - An API error gives a `result` with `subtype: "success"`, the error as its text and exit code 1. It must fail the job.
+   - `Read` sends an image or a PDF as an image or document block, which the gateway refuses. Keep those files from `Read`, or a repository with an image could stop its own review.
 2. The cost from the gateway, and the daily budgets in the API.
 3. Isolation tests (including the marker-file repository), docs and a human-run smoke test.
 

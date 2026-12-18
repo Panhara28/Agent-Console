@@ -56,6 +56,7 @@ GitHub setup (secrets, branch protection, environments) and server setup are the
 | `apps/web`        | Next.js (App Router) dashboard           |
 | `apps/api`        | NestJS API, Prisma (MySQL)               |
 | `apps/worker`     | Agent job runner (ES module)             |
+| `apps/gateway`    | Model gateway for the sandboxes (3e)     |
 | `packages/shared` | zod schemas and types shared by all apps |
 
 ### First run
@@ -188,7 +189,7 @@ If the database is busy (a row lock held for more than 3 s, an expired transacti
 
 - Limits (`apps/api/src/jobs/job-policy.ts`): one active review per repository (409 `review_already_active`); three active per user and ten started per hour (429 `review_limit_reached`).
 - `WORKER_API_TOKEN` (at least 32 characters) is shared by the API and the worker. Without it agent jobs are off: starting a review answers 503. The worker takes no jobs either until the sandbox exists (PR 3e), so leave it empty until then.
-- A job row commits first and its id goes to BullMQ afterwards. Every 30 seconds a sweeper in the API adds jobs the queue missed, fails jobs whose worker stopped reporting or that no worker started within two hours, and deletes expired idempotency keys.
+- A job row commits first and its id goes to BullMQ afterwards. Every 30 seconds a sweeper in the API adds jobs the queue missed, fails jobs whose worker stopped reporting or that no worker started within two hours, and deletes expired idempotency keys, and the events and raw answers of jobs that ended 30 days ago.
 - `/internal/jobs/:id/start`, `/source-token` and `/events` are for the worker only (`@WorkerOnly()`, a bearer token). They never look at a session, and the reverse proxy must block `/internal/`.
 
 **Live updates** (`GET /runs/:id/events`, `apps/api/src/runs/run-stream.service.ts`):

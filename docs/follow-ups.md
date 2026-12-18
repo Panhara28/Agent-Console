@@ -146,6 +146,7 @@ A human changes these in the env example file (the agent can't edit it):
 - [ ] 3e: replace the handwritten stream-json fixtures (`apps/worker/test/fixtures`) with recordings of the pinned CLI, or confirm that they match.
 - [x] 3e: a subagent's calls count towards the 60-turn limit (decided 2026-12-16). The worker counts them, because the CLI doesn't. Look at the number again after the smoke test.
 - [ ] Before jobs are turned on: `stop_grace_period: 60s` and `NODE_ENV: production` for the worker in `deploy/docker-compose.yml` (`docs/deploy-notes.md`).
+- [ ] Add the gateway's variables to the env example file (a human; gateway only): `GATEWAY_CONTROL_TOKEN=` (at least 32 characters, shared with the broker), `GATEWAY_CONTROL_SOCKET=/run/gateway/control.sock` and `GATEWAY_PORT=4200`. `ANTHROPIC_API_KEY` is there already.
 - [ ] 3e: list the Redis commands and keys the worker's restricted user needs, and test with that user.
 - [x] 3d: the live stream must not present the findings of an unfinished or failed job as results: `JobEvent` holds them too. They are marked `provisional`, and the end of the run comes from the `Run` row.
 - [ ] Phase 4 web: close the event stream when a `run` message says `succeeded` or `failed`. On a 401, refresh the session once, then open a new stream. `EventSource` can't send `Last-Event-ID` on a new stream: use `fetch` to resume there, or skip the events already shown by their `id`.
