@@ -23,6 +23,7 @@ export const FORBIDDEN_SECRETS = [
   "TOKEN_ENCRYPTION_KEY",
   "ANTHROPIC_API_KEY",
   "CLAUDE_CODE_OAUTH_TOKEN",
+  "GATEWAY_CONTROL_TOKEN",
 ] as const;
 
 function parsedUrl(value: string): URL | null {
@@ -78,4 +79,55 @@ export function loadJobsConfig(env: NodeJS.ProcessEnv): JobsConfig | null {
     apiToken: result.data.WORKER_API_TOKEN,
     redisUrl: result.data.REDIS_URL,
   };
+}
+
+export interface BrokerConfig {
+  url: string;
+  token: string;
+  ca?: Buffer;
+}
+
+const brokerSchema = z.object({
+  BROKER_URL: z.string().refine((value) => {
+    const url = parsedUrl(value);
+    return url !== null && /^https?:$/.test(url.protocol) && url.origin === value;
+  }, "must be a bare origin (http(s)://host[:port], no path or trailing slash)"),
+  BROKER_TOKEN: z
+    .string({ error: "is required" })
+    .regex(/^[\x21-\x7e]{32,}$/, "must be at least 32 printable ASCII characters without spaces"),
+  BROKER_CA_FILE: z.string().optional(),
+});
+
+/**
+ * Null when BROKER_URL is unset or empty: there is no sandbox, so no job is taken from the queue.
+ * Outside development the broker must be reached over HTTPS with our private CA.
+ */
+export function loadBrokerConfig(
+  env: NodeJS.ProcessEnv,
+  readCa: (path: string) => Buffer,
+): BrokerConfig | null {
+  if (!env.BROKER_URL) return null;
+  const result = brokerSchema.safeParse(
+    Object.fromEntries(Object.entries(env).filter(([, value]) => value !== "")),
+  );
+  const issues = result.success
+    ? []
+    : result.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`);
+  if (result.success && env.NODE_ENV !== "development" && env.NODE_ENV !== "test") {
+    if (!result.data.BROKER_URL.startsWith("https://")) {
+      issues.push("BROKER_URL: must be https:// outside development");
+    }
+    if (!result.data.BROKER_CA_FILE) issues.push("BROKER_CA_FILE: required outside development");
+  }
+  if (!result.success || issues.length > 0) throw new ConfigError(issues);
+  const { BROKER_URL, BROKER_TOKEN, BROKER_CA_FILE } = result.data;
+  let ca: Buffer | undefined;
+  if (BROKER_CA_FILE) {
+    try {
+      ca = readCa(BROKER_CA_FILE);
+    } catch {
+      throw new ConfigError(["BROKER_CA_FILE: can't be read"]);
+    }
+  }
+  return { url: BROKER_URL, token: BROKER_TOKEN, ...(ca ? { ca } : {}) };
 }

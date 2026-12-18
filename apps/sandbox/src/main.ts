@@ -1,5 +1,6 @@
 import { mkdir } from "node:fs/promises";
-import { parseArguments } from "./arguments.js";
+import { AGENT_HOME, runAgent } from "./agent.js";
+import { parseArguments, type SandboxArguments } from "./arguments.js";
 import { prepareSource } from "./prepare.js";
 
 // The image's entry point, as the non-root user. Stdout is read by the worker, through the
@@ -9,18 +10,20 @@ import { prepareSource } from "./prepare.js";
 export const REPOSITORY = "/work/repo";
 
 async function main(): Promise<number> {
+  let args: SandboxArguments;
   try {
-    parseArguments(process.argv.slice(2));
+    args = parseArguments(process.argv.slice(2));
   } catch {
     process.stderr.write("Unexpected arguments\n");
     return 2;
   }
   await mkdir(REPOSITORY, { mode: 0o700 });
+  await mkdir(AGENT_HOME, { mode: 0o700 });
   const { message } = await prepareSource(process.stdin, REPOSITORY);
   process.stdout.write(`${JSON.stringify(message)}\n`);
   if (message.type !== "source_checked" || !message.check.ok) return 1;
-  // 3e-3: start `claude` here with the runner's arguments and pass its stream-json lines on.
-  return 0;
+  // Its stream-json lines follow the message line. Its exit code is the sandbox's.
+  return runAgent(args, REPOSITORY, process.stdout);
 }
 
 main().then(

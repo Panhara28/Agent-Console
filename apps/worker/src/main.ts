@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
 import type { AgentRunner } from "./agent/agent-runner.js";
-import { ConfigError, type JobsConfig, loadJobsConfig } from "./config.js";
+import { brokerClient } from "./agent/broker-client.js";
+import { BrokerRunner } from "./agent/broker-runner.js";
+import { ConfigError, type JobsConfig, loadBrokerConfig, loadJobsConfig } from "./config.js";
 import { createHealthServer, parsePort } from "./health.js";
 import { logToStdout as log } from "./log.js";
 import { startWorker } from "./worker.js";
@@ -10,9 +13,16 @@ import { startWorker } from "./worker.js";
  */
 const SHUTDOWN_MS = 55_000;
 
-/** PR 3e returns the sandbox here. Until then no job is taken from the queue. */
+/** The sandbox, through the broker. Without BROKER_URL no job is taken from the queue. */
 function createRunner(): AgentRunner | null {
-  return null;
+  try {
+    const broker = loadBrokerConfig(process.env, (path) => readFileSync(path));
+    return broker ? new BrokerRunner(brokerClient(broker)) : null;
+  } catch (err) {
+    if (!(err instanceof ConfigError)) throw err;
+    process.stderr.write(`${err.message}\n`);
+    process.exit(1);
+  }
 }
 
 function readConfig(): JobsConfig | null {
@@ -29,7 +39,7 @@ const config = readConfig();
 const runner = createRunner();
 const worker = config && runner ? startWorker({ config, runner, log }) : null;
 if (!worker) {
-  log("info", config ? "agent jobs are off: there is no sandbox yet" : "agent jobs are off");
+  log("info", config ? "agent jobs are off: BROKER_URL isn't set" : "agent jobs are off");
 }
 
 const port = parsePort(process.env.WORKER_HEALTH_PORT, 4100);

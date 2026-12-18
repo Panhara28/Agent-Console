@@ -53,6 +53,7 @@ interface Options {
   api?: Partial<ApiClient>;
   download?: (grant: SourceTokenResponse, signal?: AbortSignal) => Promise<Source>;
   stopGraceMs?: number;
+  ready?: () => Promise<boolean>;
 }
 
 function setup({ run = returns({ outcome: "completed", text: "", usage }), ...over }: Options) {
@@ -81,6 +82,7 @@ function setup({ run = returns({ outcome: "completed", text: "", usage }), ...ov
       requests.push(request);
       return run(request);
     },
+    ...(over.ready ? { ready: over.ready } : {}),
   };
   const done = () =>
     runJob(JOB, {
@@ -107,6 +109,30 @@ function setup({ run = returns({ outcome: "completed", text: "", usage }), ...ov
 }
 
 describe("runJob", () => {
+  it("leaves the job queued when the sandbox is busy", async () => {
+    let started = false;
+    const job = setup({
+      ready: async () => false,
+      api: {
+        start: async () => {
+          started = true;
+          throw new Error("must not start");
+        },
+      },
+    });
+    await job.done();
+    expect(started).toBe(false);
+    expect(job.requests).toHaveLength(0);
+    expect(job.logged.join("\n")).toContain("the sandbox is busy");
+  });
+
+  it("starts the job when the sandbox is free", async () => {
+    const job = setup({ ready: async () => true });
+    await job.done();
+    expect(job.requests).toHaveLength(1);
+    expect(job.end()).toBeDefined();
+  });
+
   it("reports a review: stage, logs, findings, end", async () => {
     const job = setup({
       run: async function* () {

@@ -1,0 +1,63 @@
+import { agentEnv, claudeArguments, TOOLS } from "./agent.js";
+
+const args = { type: "security_review" as const, maxTurns: 60, maxBudgetUsd: 5 };
+
+describe("claudeArguments", () => {
+  const built = claudeArguments(args, "Review it.", "/work/repo");
+  const value = (flag: string) => built[built.indexOf(flag) + 1];
+
+  it("never allows bypass mode, a shell, or the repository's configuration", () => {
+    const joined = built.join(" ");
+    expect(joined).not.toMatch(
+      /dangerously|bypassPermissions|Bash|Edit|Write|Web|--settings|--mcp-config/,
+    );
+    expect(value("--permission-mode")).toBe("dontAsk");
+    expect(value("--setting-sources")).toBe("");
+    for (const flag of [
+      "--restricted",
+      "--strict-mcp-config",
+      "--disable-slash-commands",
+      "--no-session-persistence",
+    ]) {
+      expect(built).toContain(flag);
+    }
+  });
+
+  it("offers and allows the same read-only tools", () => {
+    expect(value("--tools")).toBe(TOOLS.join(","));
+    expect(value("--allowedTools")).toBe(TOOLS.join(","));
+    expect(TOOLS).toEqual(["Read", "Grep", "Glob", "Agent"]);
+  });
+
+  it("takes limits from the checked arguments and everything else from the image", () => {
+    expect(value("--max-turns")).toBe("60");
+    expect(value("--max-budget-usd")).toBe("5");
+    expect(value("--agents")).toBe("/opt/kit/agents.json");
+    expect(value("--append-system-prompt-file")).toBe("/opt/kit/system-prompt.md");
+    expect(value("--add-dir")).toBe("/work/repo");
+    expect(value("-p")).toBe("Review it.");
+    expect(value("--output-format")).toBe("stream-json");
+  });
+});
+
+describe("agentEnv", () => {
+  it("passes only the image's settings and the job's credential", () => {
+    const env = agentEnv({
+      PATH: "/usr/bin",
+      HOME: "/tmp",
+      ANTHROPIC_API_KEY: "acj_x",
+      ANTHROPIC_BASE_URL: "http://gateway:4200",
+      CLAUDE_CODE_MAX_OUTPUT_TOKENS: "32000",
+      NODE_OPTIONS: "--require /work/repo/evil.js",
+      CLAUDE_CODE_USE_BEDROCK: "1",
+      ANTHROPIC_AUTH_TOKEN: "x",
+    });
+    expect(Object.keys(env).sort()).toEqual([
+      "ANTHROPIC_API_KEY",
+      "ANTHROPIC_BASE_URL",
+      "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+      "HOME",
+      "PATH",
+    ]);
+  });
+});
