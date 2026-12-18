@@ -1,5 +1,4 @@
-import type { JobLimits, JobUsage, RunType } from "@agent-console/shared";
-import type { SourceCheck } from "../source/check-source.js";
+import type { JobLimits, JobUsage, RunType, SourceCheck } from "@agent-console/shared";
 import type { Source } from "../source/github-source.js";
 
 /**

@@ -1,18 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile, readlink } from "node:fs/promises";
 import { join } from "node:path";
-import type { SourceEntry } from "./github-source.js";
-
-/** Content the review can't see. The run must say so. */
-export interface NotReviewed {
-  path: string;
-  reason: "submodule" | "lfs_pointer";
-}
-
-export type SourceCheck =
-  | { ok: true; files: number; notReviewed: NotReviewed[] }
-  /** Paths, all untrusted text. */
-  | { ok: false; missing: string[]; changed: string[]; unexpected: string[] };
+import type { NotReviewed, SourceCheck, SourceEntry } from "@agent-console/shared";
 
 /**
  * Compares the unpacked source with GitHub's list for the commit: the same paths, each with
@@ -20,9 +9,9 @@ export type SourceCheck =
  * (`export-ignore`) or rewrite them (`export-subst`), which would hide code from the review.
  *
  * Runs where the source is unpacked: inside the sandbox, never in the worker. Symbolic links are
- * never followed.
+ * never followed. The lists of a failed check are complete: cut them before they are sent.
  *
- * @param root the repository's root: the one directory at the top of GitHub's tarball
+ * @param root the repository's root, where extractSource unpacked it
  */
 export async function checkSource(
   root: string,

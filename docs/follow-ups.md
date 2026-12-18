@@ -142,11 +142,14 @@ A human changes these in the env example file (the agent can't edit it):
 - [x] **Queued reviews of a disabled user** are cancelled (`user_disabled`; 3b security review #5). A review that is already running goes on.
 - [x] 3c: the worker cuts `rawResult` with `jsonBytes` to `MAX_RAW_RESULT_BYTES`, and stops sending logs before `MAX_JOB_EVENTS`.
 - [x] Add `WORKER_API_URL=http://localhost:4000` to the env example file, with a comment: worker only; the API's origin, without a path.
-- [ ] 3e: the prompt asks for at most `MAX_FINDINGS_PER_JOB` (200) findings, most severe first, in one fenced `json` block that matches `ReviewResultSchema`.
+- [x] 3e-2: the prompt (`apps/sandbox/kit/security-review.md`) asks for at most `MAX_FINDINGS_PER_JOB` (200) findings, most severe first, in one fenced `json` block that matches `ReviewResultSchema`.
 - [ ] 3e: replace the handwritten stream-json fixtures (`apps/worker/test/fixtures`) with recordings of the pinned CLI, or confirm that they match.
 - [x] 3e: a subagent's calls count towards the 60-turn limit (decided 2026-12-16). The worker counts them, because the CLI doesn't. Look at the number again after the smoke test.
 - [ ] Before jobs are turned on: `stop_grace_period: 60s` and `NODE_ENV: production` for the worker in `deploy/docker-compose.yml` (`docs/deploy-notes.md`).
 - [ ] Add the gateway's variables to the env example file (a human; gateway only): `GATEWAY_CONTROL_TOKEN=` (at least 32 characters, shared with the broker), `GATEWAY_CONTROL_SOCKET=/run/gateway/control.sock` and `GATEWAY_PORT=4200`. `ANTHROPIC_API_KEY` is there already.
+- [ ] Add the broker's variables to the env example file (a human; broker only): `BROKER_TOKEN=`, `BROKER_PORT=4300`, `BROKER_TLS_CERT=`, `BROKER_TLS_KEY=`, `GATEWAY_CONTAINER=` and `SANDBOX_IMAGE=` (by digest), plus `GATEWAY_CONTROL_TOKEN` and `GATEWAY_CONTROL_SOCKET` as for the gateway.
+- [ ] `deploy.yml` builds `api` and `worker` from `apps/<service>/Dockerfile`, but `apps/api/Dockerfile` doesn't exist yet (the worker's was added in 3e-2). A human adds `gateway`, `broker` and `sandbox` to its matrix once the sandbox VM is approved, and the compose services for the VM to `deploy/`.
+- [ ] `.dockerignore` was added in 3e-2. Check that the api's image, when it is written, needs nothing it leaves out.
 - [ ] 3e: list the Redis commands and keys the worker's restricted user needs, and test with that user.
 - [x] 3d: the live stream must not present the findings of an unfinished or failed job as results: `JobEvent` holds them too. They are marked `provisional`, and the end of the run comes from the `Run` row.
 - [ ] Phase 4 web: close the event stream when a `run` message says `succeeded` or `failed`. On a 401, refresh the session once, then open a new stream. `EventSource` can't send `Last-Event-ID` on a new stream: use `fetch` to resume there, or skip the events already shown by their `id`.

@@ -330,6 +330,16 @@ Built as follows, where the plan left it open:
    - header types and extensions it doesn't know: refused
 3. Our agent kit for the image. Sandbox, broker, gateway and worker Dockerfiles (pinned CLI version). The gateway gets a memory limit and a matching `--max-old-space-size`.
 
+Built as follows, where the plan left it open:
+
+- The broker gives the image only the job type and its clamped limits. The sandbox's entry point refuses any other argument, and the CLI's own arguments will be built inside the image from the kit's files (3e-3), so neither the worker nor the broker can choose a flag.
+- The broker's answer wraps every sandbox line (`{"t":"out"}`), so a line the sandbox writes can't pass for the broker's end-of-job line with its cost. Its API: `GET /slot`, and `POST /jobs/:id` with the input as body and the lines as the answer; closing the connection ends the job.
+- The per-job credential reaches `docker run` through the environment of the `docker` process, never its arguments, so a process list doesn't show it.
+- The sandbox's first line is a `SandboxSourceMessage` (`packages/shared/src/sandbox.ts`). The commit in the archive's global header must be the job's commit.
+- The CLI is installed with `npm ci` from `apps/sandbox/kit/cli/package-lock.json`, outside the workspace, so every package is checked against its hash. Managed settings in the image turn off bypass mode, hooks, every write and shell tool, and `Read` of images and PDFs.
+- From the security review: checking the links of one archive has a work limit (a million path steps), because many links that point through each other kept the sandbox busy for minutes before the agent started. A worker that leaves during setup stops it before the container starts, and ending a job kills the `docker run` client itself, so the container is removed even if `docker kill` fails. The job's credential is ended right after, so a container the daemon creates late can't spend. The broker needs Docker Engine 28 or later. The managed settings also keep `Read` out of everything but the repository (`/proc` holds the job's credential).
+- Tried with real Docker (runc, on a laptop): a job through the broker unpacked and checked a `git archive`, and its container and network were removed after it. From a job's network only the gateway answered; the internet, the host, the broker's port and DNS didn't. Still to be done under `runsc` on the VM, in the 3e-3 isolation tests.
+
 **3e-3: runner, isolation and budgets**
 
 1. `ClaudeCliRunner` and the argument builder. Seen while recording the CLI in 3e-1:
@@ -337,7 +347,7 @@ Built as follows, where the plan left it open:
    - An API error gives a `result` with `subtype: "success"`, the error as its text and exit code 1. It must fail the job.
    - `Read` sends an image or a PDF as an image or document block, which the gateway refuses. Keep those files from `Read`, or a repository with an image could stop its own review.
 2. The cost from the gateway, and the daily budgets in the API.
-3. Isolation tests (including the marker-file repository), docs and a human-run smoke test.
+3. Isolation tests (including the marker-file repository), docs and a human-run smoke test. The tests also check that `Read`, `Grep` and `Glob` can't reach `/proc/self/environ` or anything outside `/work/repo` (the managed settings deny them, but a list of denies can miss a path), and the smoke test checks `--init` under `runsc`.
 
 Real jobs stay off until the last of these PRs is merged and the infrastructure is approved.
 

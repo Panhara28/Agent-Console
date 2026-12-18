@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { type FixtureFiles, gitFixture, withUnpacked } from "../../test/git-fixture.js";
-import { blobHash, checkSource, type SourceCheck } from "./check-source.js";
-import type { SourceEntry } from "./github-source.js";
+import { type FixtureFiles, gitFixture, withUnpacked } from "../../worker/test/git-fixture.js";
+import type { SourceCheck, SourceEntry } from "@agent-console/shared";
+import { blobHash, checkSource } from "./check-source.js";
 
 const LFS_POINTER = `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 12345\n`;
 
