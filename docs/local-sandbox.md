@@ -100,7 +100,7 @@ Run these from the repository root.
 8. Stop everything:
 
    ```bash
-   docker compose -f docker-compose.sandbox.dev.yml down
+   docker compose -f docker-compose.sandbox.dev.yml down --volumes   # also the socket's volume
    unset BROKER_TOKEN GATEWAY_CONTROL_TOKEN
    ```
 
