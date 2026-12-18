@@ -66,7 +66,9 @@ Run these from the repository root.
 
    The gateway logs "model gateway listening", and the broker logs that it is listening.
    `docker inspect ac-dev-gateway` shows the key in the container's settings. That's acceptable
-   on your own machine. Remove the container when you're done (step 8).
+   on your own machine. Remove the container when you're done (step 8). Any later `up` that
+   recreates the gateway needs the key again, the same way: without it the gateway refuses to
+   start.
 
 4. Start the API and the web app as usual, with your `.env`:
 
