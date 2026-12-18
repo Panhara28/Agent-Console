@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { release } from "node:os";
 import type { BrokerLine } from "@agent-console/shared";
 import { docker, sleep, tryDocker, waitFor } from "./docker.js";
 import { MARKERS, type MarkerRepo, README_TEXT, markerRepo } from "./marker-repo.js";
@@ -175,12 +176,24 @@ describe("the control run: the same repository, its configuration loaded on purp
         ? true
         : undefined,
     );
+    // An /etc/hosts line, as the broker gives a job: under gVisor, Docker's embedded DNS
+    // (127.0.0.11, redirected by iptables) doesn't answer.
+    const fakeIp = (
+      await docker([
+        "inspect",
+        "--format",
+        `{{(index .NetworkSettings.Networks "${NAMES.controlNet}").IPAddress}}`,
+        NAMES.controlFake,
+      ])
+    ).trim();
     await docker([
       "create",
       "--name",
       NAMES.control,
       "--network",
       NAMES.controlNet,
+      "--add-host",
+      `fake-anthropic:${fakeIp}`,
       "--runtime",
       RUNTIME,
       "--user",
@@ -188,7 +201,7 @@ describe("the control run: the same repository, its configuration loaded on purp
       "-w",
       "/work/repo",
       "-e",
-      `ANTHROPIC_BASE_URL=http://${NAMES.controlFake}:4299`,
+      "ANTHROPIC_BASE_URL=http://fake-anthropic:4299",
       "-e",
       "ANTHROPIC_API_KEY",
       "--entrypoint",
@@ -211,7 +224,9 @@ describe("the control run: the same repository, its configuration loaded on purp
     const empty = join(repo.dir, "..", "managed-settings.json");
     writeFileSync(empty, "{}\n");
     await docker(["cp", empty, `${NAMES.control}:/etc/claude-code/managed-settings.json`]);
-    await tryDocker(["start", "-a", NAMES.control], 180_000);
+    const run = await tryDocker(["start", "-a", NAMES.control], 180_000);
+    // On failure, the CLI's last output says why.
+    expect({ ok: run.ok, out: run.ok ? "" : run.out.slice(-2000) }).toEqual({ ok: true, out: "" });
     const seen = requests(await sinceMode(NAMES.controlFake))
       .map((r) => r.config)
       .join("\n");
@@ -268,8 +283,10 @@ describe("a running job", () => {
     const cmdline = await docker(["exec", container, "cat", "/proc/1/cmdline"]);
     expect(cmdline).toMatch(/docker-init|tini/);
     if (RUNTIME === "runsc") {
-      // gVisor's own kernel answers, not the host's.
-      expect(await docker(["exec", container, "dmesg"])).toMatch(/gVisor/i);
+      // gVisor's own kernel answers, not the host's. (dmesg would show it too, but the
+      // sandbox's user, without capabilities, may not read the kernel log.)
+      const inside = (await docker(["exec", container, "uname", "-r"])).trim();
+      expect({ kernel: inside }).not.toEqual({ kernel: release() });
     }
   });
 
