@@ -80,6 +80,12 @@ describe("the broker", () => {
     expect(all.filter((line) => line.t === "end")).toHaveLength(1);
   });
 
+  it("warns, for every job, that a job without gVisor is for trusted repositories only", async () => {
+    logs.length = 0;
+    await lines(await post("x"));
+    expect(logs.filter((entry) => entry.includes("trusted repositories only"))).toHaveLength(1);
+  });
+
   it("ends the job on a complete line that is too long in bytes", async () => {
     await start("process.stdout.write('é'.repeat(600_000) + '\\n')");
     const all = (await lines(await post("x"))).filter((line) => line.t !== "usage");

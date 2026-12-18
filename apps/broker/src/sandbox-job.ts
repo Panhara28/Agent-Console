@@ -40,6 +40,14 @@ export async function* runSandboxJob(
   const { container, network } = names(jobId);
   // An object: the timer changes it, which narrowing can't see.
   const state: { reason: "exited" | "time_limit" | "failed" } = { reason: "failed" };
+  // Only development and test accept another runtime (config.ts). Said for every job, so a
+  // local run can't be mistaken for an isolated one.
+  if (options.settings.runtime !== "runsc") {
+    log("warn", "this job runs without gVisor: use it for trusted repositories only", {
+      jobId,
+      runtime: options.settings.runtime,
+    });
+  }
   let exitCode: number | null = null;
   // A worker that leaves during setup: nothing more is started (found in the security review).
   const stopIfLeft = () => {
