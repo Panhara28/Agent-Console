@@ -4,6 +4,8 @@ Status: **approved** (2026-12-16), with decisions 1–6 as recommended, and thes
 
 The spike ran on 2026-12-16 (results below).
 
+**Changed 2026-12-18 (approver), for 3e-3:** no sandbox VM for now; development is local only. Locally the broker runs with `SANDBOX_RUNTIME=runc` on Docker Desktop, which is for **trusted repositories only** (below). The gVisor isolation tests run in GitHub Actions instead of on the VM, with the same assertions. Production still refuses any runtime but `runsc`. The `Job.costFinal` column is approved.
+
 ## Goal
 
 An operator starts a security review of a connected repository with one API call. A worker runs `claude -p` in a throwaway sandbox, and the validated findings are stored and streamed live to signed-in users.
@@ -350,6 +352,18 @@ Built as follows, where the plan left it open:
 3. Isolation tests (including the marker-file repository), docs and a human-run smoke test. The tests also check that `Read`, `Grep` and `Glob` can't reach `/proc/self/environ` or anything outside `/work/repo` (the managed settings deny them, but a list of denies can miss a path), and the smoke test checks `--init` under `runsc`.
 
 Real jobs stay off until the last of these PRs is merged and the infrastructure is approved.
+
+**Changed 2026-12-18: local only, isolation in CI.**
+
+- **Local development** (`docs/local-sandbox.md`): the gateway and broker run in Docker Desktop from a dev compose file, with `SANDBOX_RUNTIME=runc` and `NODE_ENV=development`. runc gives the sandbox the same flags, limits and networks, but **not** gVisor's own kernel: a container escape reaches Docker Desktop's VM. **Only review repositories you trust in this mode**, such as your own test repository. The broker logs a warning for every job it starts with runc.
+- **Isolation suite in CI** (`.github/workflows/isolation.yml`, job "Sandbox isolation (runsc)"): on `ubuntu-latest` it downloads a pinned `runsc` release, checks it against a SHA-512 written in the workflow, registers it with Docker, builds the images, and runs `apps/isolation` against them under `runsc`. It needs no secret: the gateway talks to a fake Anthropic API, so the real CLI runs without a key. Assertions:
+  - The marker-file repository: none of its hooks run (no marker file), and none of its `CLAUDE.md`, skill, agent or MCP marker text reaches the fake API. A control run without our flags shows the markers, or the test proves nothing.
+  - From a job's network only the gateway answers, over IPv4 and IPv6; the internet, the host, the bridge address, other jobs' networks and DNS don't.
+  - The memory, process and work-directory limits hold, and `--init` works under `runsc`.
+  - `Read`, `Grep` and `Glob` can't reach `/proc/self/environ` or anything outside `/work/repo` (the fake API asks for those calls and checks what comes back).
+  - The container and network are gone after a normal end, a time limit and a worker that leaves.
+- The same suite also runs locally with runc (`pnpm --filter isolation test:local`), to develop it; only the CI run counts, because it uses `runsc`.
+- The VM, the CA and `deploy/` stay human-owned and later; nothing in 3e-3 needs them.
 
 ## Requirements for Phase 4 (web)
 
