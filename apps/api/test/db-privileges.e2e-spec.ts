@@ -110,6 +110,13 @@ describe("database privileges for the app user (e2e)", () => {
     }
   });
 
+  it("can lock the budget row with SELECT ... FOR UPDATE (the daily budgets)", async () => {
+    const rows = await app.$transaction(
+      (tx) => tx.$queryRaw<{ id: number }[]>`SELECT id FROM \`BudgetLock\` WHERE id = 1 FOR UPDATE`,
+    );
+    expect(rows).toEqual([{ id: 1 }]);
+  });
+
   it("can insert, complete and delete an idempotency key", async () => {
     const userId = randomUUID();
     const created = await app.idempotencyKey.create({
