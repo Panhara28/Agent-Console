@@ -125,12 +125,13 @@ Run these from the repository root.
 
    **6.2 Sign in.** The cookie jar holds your session tokens: keep it in a private temporary folder
    and delete it in 6.9. The password is read without echo and reaches `jq` through its
-   environment, so it is in neither your shell history nor a process list:
+   environment, so it is in neither your shell history nor any command's arguments. The commands
+   work in zsh (the macOS default) and bash:
 
    ```bash
    AC_DIR="$(mktemp -d)"; JAR="$AC_DIR/cookies.txt"
-   read -rp "Email: " AC_EMAIL
-   read -rsp "Password: " AC_PW; echo
+   printf 'Email: '; read -r AC_EMAIL
+   printf 'Password: '; read -rs AC_PW; echo
    AC_EMAIL="$AC_EMAIL" AC_PW="$AC_PW" jq -n '{email: $ENV.AC_EMAIL, password: $ENV.AC_PW}' \
      | curl -sS -c "$JAR" -H "Origin: $ORIGIN" -H "Content-Type: application/json" \
          --data-binary @- "$API/auth/login"
@@ -148,7 +149,7 @@ Run these from the repository root.
    have to). Change it, which also gives you new cookies:
 
    ```bash
-   read -rsp "New password (12 to 128 characters): " AC_NEW_PW; echo
+   printf 'New password (12 to 128 characters): '; read -rs AC_NEW_PW; echo
    AC_PW="$AC_PW" AC_NEW_PW="$AC_NEW_PW" \
      jq -n '{currentPassword: $ENV.AC_PW, newPassword: $ENV.AC_NEW_PW}' \
      | curl -sS -b "$JAR" -c "$JAR" -H "Origin: $ORIGIN" -H "Content-Type: application/json" \
@@ -276,6 +277,7 @@ Run these from the repository root.
 
    ```bash
    C="$(docker ps -q --filter label=agent-console.job)"
+   [ -n "$C" ] || echo "no sandbox is running: the checks below would prove nothing"
    ENVS="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$C")"
    printf '%s\n' "$ENVS" | cut -d= -f1 | sort | tr '\n' ' '; echo
    printf '%s\n' "$ENVS" | grep -E '^(DATABASE_URL|MIGRATE_DATABASE_URL|REDIS_URL|MYSQL_[A-Z_]*|WORKER_API_TOKEN|BROKER_TOKEN|GATEWAY_CONTROL_TOKEN|GITHUB_[A-Z_]*|JWT_[A-Z_]*|TOKEN_ENCRYPTION_KEY|CLAUDE_CODE_OAUTH_TOKEN)=' \
