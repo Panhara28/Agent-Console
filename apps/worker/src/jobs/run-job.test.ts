@@ -133,6 +133,28 @@ describe("runJob", () => {
     expect(job.end()).toBeDefined();
   });
 
+  it("refuses a kind of job it can't run yet, without running an agent", async () => {
+    const job = setup({
+      api: {
+        start: async () => ({
+          jobId: JOB,
+          runId: JOB,
+          type: "explain_finding" as const,
+          leaseId: LEASE,
+          leaseExpiresAt: "",
+          limits: { maxTurns: 3, maxCostUsd: 1, timeLimitSeconds: 60 },
+        }),
+      },
+    });
+    await job.done();
+    expect(job.requests).toHaveLength(0);
+    expect(job.end()).toMatchObject({
+      outcome: "failed",
+      reason: "agent_error",
+      usage: { costUsd: 0, costFinal: true },
+    });
+  });
+
   it("reports a review: stage, logs, findings, end", async () => {
     const job = setup({
       run: async function* () {

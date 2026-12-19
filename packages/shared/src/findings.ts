@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RunStatusSchema } from "./runs";
 import { IdSchema } from "./ids";
 import { untrustedText } from "./text";
 
@@ -87,3 +88,33 @@ export const IgnoreFindingRequestSchema = z
   })
   .strict();
 export type IgnoreFindingRequest = z.infer<typeof IgnoreFindingRequestSchema>;
+
+export const EXPLOIT_VERDICTS = ["yes", "no", "unsure"] as const;
+export const ExploitVerdictSchema = z.enum(EXPLOIT_VERDICTS);
+export type ExploitVerdict = z.infer<typeof ExploitVerdictSchema>;
+
+/** Small enough for the last report of a job, even when every character is escaped in JSON. */
+export const MAX_EXPLANATION_LENGTH = 12_000;
+
+/** What an explain_finding job answers. The text is untrusted and shown as plain text. */
+export const ExplanationResultSchema = z
+  .object({
+    exploitable: ExploitVerdictSchema,
+    text: untrustedText(MAX_EXPLANATION_LENGTH).min(1),
+  })
+  .strict();
+export type ExplanationResult = z.infer<typeof ExplanationResultSchema>;
+
+/** GET /findings/:id/explanation: the latest answer, and the latest run that was asked for one. */
+export const FindingExplanationResponseSchema = z
+  .object({
+    explanation: ExplanationResultSchema.extend({ runId: z.string(), createdAt: z.string() })
+      .strict()
+      .nullable(),
+    run: z.object({ id: z.string(), status: RunStatusSchema }).strict().nullable(),
+  })
+  .strict();
+export type FindingExplanationResponse = z.infer<typeof FindingExplanationResponseSchema>;
+
+/** `code` of the 409 when the finding already has an explanation queued or running. */
+export const EXPLANATION_ALREADY_ACTIVE = "explanation_already_active" as const;

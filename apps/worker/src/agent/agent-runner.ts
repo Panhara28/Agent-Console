@@ -7,7 +7,8 @@ import type { Source } from "../source/github-source.js";
  */
 export interface AgentRequest {
   jobId: string;
-  type: RunType;
+  /** The kinds of job a runner can do so far. */
+  type: Extract<RunType, "security_review">;
   limits: JobLimits;
   source: Source;
   /** The runner must stop the agent and destroy its sandbox when this aborts. */

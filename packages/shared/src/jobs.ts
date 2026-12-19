@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { IdSchema } from "./ids";
-import { AgentFindingSchema } from "./findings";
+import { AgentFindingSchema, ExplanationResultSchema } from "./findings";
 import { RunStageSchema, RunTypeSchema, WorkerFailureReasonSchema } from "./runs";
 import { untrustedText } from "./text";
 
@@ -35,6 +35,8 @@ export const StartJobResponseSchema = z
     leaseId: IdSchema,
     leaseExpiresAt: z.string(),
     limits: JobLimitsSchema,
+    /** What to explain; only for explain_finding jobs. Its text is untrusted. */
+    finding: AgentFindingSchema.optional(),
   })
   .strict();
 export type StartJobResponse = z.infer<typeof StartJobResponseSchema>;
@@ -117,7 +119,14 @@ export const JobFinishedEventSchema = z
       .max(MAX_JOB_EVENTS + 1),
     type: z.literal("job_finished"),
     payload: z.discriminatedUnion("outcome", [
-      z.object({ outcome: z.literal("succeeded"), usage: JobUsageSchema }).strict(),
+      z
+        .object({
+          outcome: z.literal("succeeded"),
+          usage: JobUsageSchema,
+          /** Required from explain_finding jobs. */
+          explanation: ExplanationResultSchema.optional(),
+        })
+        .strict(),
       z
         .object({
           outcome: z.literal("failed"),
