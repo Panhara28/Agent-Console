@@ -1,7 +1,13 @@
 import { Prisma } from "../generated/prisma/client";
 
-/** Tables the runtime (app) user may only read and append to. */
-export const APPEND_ONLY_TABLES: ReadonlySet<string> = new Set([Prisma.ModelName.AuditLog]);
+/**
+ * Tables the runtime (app) user may only read and append to: the audit log, and the record of who
+ * approved or rejected a plan, which nothing may rewrite afterwards.
+ */
+export const APPEND_ONLY_TABLES: ReadonlySet<string> = new Set([
+  Prisma.ModelName.AuditLog,
+  Prisma.ModelName.Approval,
+]);
 
 const IDENTIFIER = /^[A-Za-z0-9_]{1,64}$/;
 const HOST = /^[A-Za-z0-9.%_:-]{1,255}$/;

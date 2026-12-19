@@ -57,6 +57,8 @@ function conflict(code: JobConflictCode): ConflictException {
 const ALLOWED_STAGES: Record<RunType, readonly RunStage[]> = {
   security_review: ["security_review"],
   explain_finding: ["security_review"],
+  plan_fix: ["plan"],
+  implement_fix: ["code", "pull_request"],
 };
 
 const JOB_SELECT = {

@@ -25,6 +25,14 @@ export const AuditActionSchema = z.enum([
   "job.source_token_issued",
   "job.finished",
   "finding.ignored",
+  "fix_plan.approved",
+  "fix_plan.rejected",
+  "fix_plan.expired",
+  /** The API created a branch for an approved change set. */
+  "fix.pushed",
+  "fix.pull_request_opened",
+  "fix.publish_failed",
+  "finding.status_changed",
 ]);
 export type AuditAction = z.infer<typeof AuditActionSchema>;
 

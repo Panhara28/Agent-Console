@@ -10,6 +10,11 @@ describe("appUserGrantStatements", () => {
     expect(sql[1]).toBe("SET DEFAULT ROLE NONE TO 'app'@'%';");
   });
 
+  it("gives Approval, the record of who decided, only SELECT and INSERT", () => {
+    expect(sql).toContain("GRANT SELECT, INSERT ON `agent_console`.`Approval` TO 'app'@'%';");
+    expect(sql.join("\n")).not.toMatch(/(UPDATE|DELETE)[^;]*`Approval`/);
+  });
+
   it("gives AuditLog only SELECT and INSERT", () => {
     expect(sql).toContain("GRANT SELECT, INSERT ON `agent_console`.`AuditLog` TO 'app'@'%';");
     expect(sql.join("\n")).not.toMatch(/(UPDATE|DELETE)[^;]*`AuditLog`/);

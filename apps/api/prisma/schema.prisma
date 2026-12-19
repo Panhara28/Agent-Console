@@ -41,6 +41,8 @@ enum CiSource {
 enum RunType {
   security_review
   explain_finding
+  plan_fix
+  implement_fix
 }
 
 /// Shared by Run and Job. Both move from queued to running to succeeded or failed, never back.
@@ -78,6 +80,8 @@ enum FailureReason {
   repository_disabled
   user_disabled
   user_role_lost
+  /// The API couldn't turn an approved change set into a draft pull request.
+  publish_failed
 }
 
 enum JobEventType {
@@ -111,19 +115,20 @@ enum FindingStatus {
 }
 
 model User {
-  id                 String    @id @default(uuid(7)) @db.Char(36)
+  id                 String     @id @default(uuid(7)) @db.Char(36)
   /// Stored normalised (see normalizeEmail in packages/shared).
-  email              String    @unique @db.VarChar(254)
-  passwordHash       String    @db.VarChar(255)
-  role               Role      @default(viewer)
-  disabledAt         DateTime? @db.DateTime(3)
+  email              String     @unique @db.VarChar(254)
+  passwordHash       String     @db.VarChar(255)
+  role               Role       @default(viewer)
+  disabledAt         DateTime?  @db.DateTime(3)
   /// Set for admin-created users: until they change the admin-chosen password, their sessions
   /// may only use the routes marked @AllowPendingPasswordChange. Cleared by a successful change.
-  mustChangePassword Boolean   @default(false)
-  createdAt          DateTime  @default(now()) @db.DateTime(3)
-  updatedAt          DateTime  @updatedAt @db.DateTime(3)
+  mustChangePassword Boolean    @default(false)
+  createdAt          DateTime   @default(now()) @db.DateTime(3)
+  updatedAt          DateTime   @updatedAt @db.DateTime(3)
   sessions           Session[]
   runs               Run[]
+  approvals          Approval[]
 
   /// Serves the active-admin lock (src/users/admin-lock.ts): `WHERE role = 'admin' AND
   /// disabledAt IS NULL ... FOR UPDATE` then locks only the matching rows, not the whole table.
@@ -341,11 +346,17 @@ model Run {
   createdAt    DateTime   @default(now()) @db.DateTime(3)
   updatedAt    DateTime   @updatedAt @db.DateTime(3)
 
-  jobs         Job[]
-  events       JobEvent[]
-  findings     Finding[]
-  pullRequests PullRequest[]
-  explanation  FindingExplanation?
+  jobs           Job[]
+  events         JobEvent[]
+  findings       Finding[]
+  pullRequests   PullRequest[]
+  explanation    FindingExplanation?
+  /// Set when this run is a plan_fix run.
+  fixPlan        FixPlan?            @relation("PlanRun")
+  /// Set when this run is the implement_fix run of an approved plan.
+  implementsPlan FixPlan?            @relation("ImplementRun")
+  approvals      Approval[]
+  fixChange      FixChange?
 
   @@index([repositoryId, createdAt])
   @@index([startedById, createdAt])
@@ -438,6 +449,7 @@ model Finding {
 
   explainRuns  Run[]                @relation("ExplainedFinding")
   explanations FindingExplanation[]
+  fixPlans     FixPlan[]
 
   @@unique([runId, fingerprint])
   @@index([repositoryId, fingerprint])
@@ -456,6 +468,87 @@ model FindingExplanation {
   createdAt   DateTime       @default(now()) @db.DateTime(3)
 
   @@index([findingId, id])
+}
+
+enum FixPlanStatus {
+  awaiting_approval
+  approved
+  rejected
+  expired
+}
+
+enum ApprovalDecision {
+  approved
+  rejected
+}
+
+/// Why an approved change set didn't become a pull request. API only.
+enum FixPublishError {
+  branch_exists
+  github_refused
+  not_approved
+  draft_unsupported
+}
+
+/// Written when a plan_fix job succeeds. Every text field is untrusted model output.
+model FixPlan {
+  id             String        @id @default(uuid(7)) @db.Char(36)
+  findingId      String        @db.Char(36)
+  finding        Finding       @relation(fields: [findingId], references: [id], onDelete: Restrict)
+  /// The plan_fix run.
+  runId          String        @unique @db.Char(36)
+  run            Run           @relation("PlanRun", fields: [runId], references: [id], onDelete: Restrict)
+  summary        String        @db.VarChar(500)
+  text           String        @db.MediumText
+  /// Up to 50 untrusted paths the plan expects to change: a hint, not a limit.
+  files          Json
+  status         FixPlanStatus @default(awaiting_approval)
+  /// The implement_fix run that approval started.
+  implementRunId String?       @unique @db.Char(36)
+  implementRun   Run?          @relation("ImplementRun", fields: [implementRunId], references: [id], onDelete: Restrict)
+  createdAt      DateTime      @default(now()) @db.DateTime(3)
+  updatedAt      DateTime      @updatedAt @db.DateTime(3)
+
+  @@index([findingId, id])
+}
+
+/// One decision per gate of a run. The unique key is the last guard against an approve and a
+/// reject racing.
+model Approval {
+  id        String           @id @default(uuid(7)) @db.Char(36)
+  runId     String           @db.Char(36)
+  run       Run              @relation(fields: [runId], references: [id], onDelete: Restrict)
+  stage     RunStage
+  decision  ApprovalDecision
+  userId    String           @db.Char(36)
+  user      User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+  /// The approver's own words.
+  comment   String?          @db.Text
+  createdAt DateTime         @default(now()) @db.DateTime(3)
+
+  @@unique([runId, stage])
+  @@index([userId])
+}
+
+/// What an implement_fix job returned, kept until it is published. Untrusted.
+model FixChange {
+  id                String           @id @default(uuid(7)) @db.Char(36)
+  /// The implement_fix run.
+  runId             String           @unique @db.Char(36)
+  run               Run              @relation(fields: [runId], references: [id], onDelete: Restrict)
+  jobId             String           @db.Char(36)
+  baseSha           String           @db.Char(40)
+  branch            String           @db.VarChar(255)
+  summary           String           @db.VarChar(2000)
+  /// Path, action, mode and size of each file.
+  files             Json
+  /// The ChangeSet's files as JSON. Cleared once the pull request is open.
+  content           String?          @db.MediumText
+  commitSha         String?          @db.Char(40)
+  pullRequestNumber Int?
+  publishError      FixPublishError?
+  publishedAt       DateTime?        @db.DateTime(3)
+  createdAt         DateTime         @default(now()) @db.DateTime(3)
 }
 
 /// One row (id 1). Starting a review locks it after the user and the repository, so the daily
