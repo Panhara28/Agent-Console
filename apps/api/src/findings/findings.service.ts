@@ -1,4 +1,8 @@
 import {
+  type FindingExplanationResponse,
+  FindingExplanationResponseSchema,
+} from "@agent-console/shared";
+import {
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -27,6 +31,30 @@ export class FindingsService {
     const row = await this.prisma.finding.findUnique({ where: { id }, select: FINDING_SELECT });
     if (!row) throw new NotFoundException("Finding not found");
     return toFinding(row);
+  }
+
+  /** The latest explanation of a finding, and the latest explain run (which may still be active). */
+  async explanation(findingId: string): Promise<FindingExplanationResponse> {
+    await this.get(findingId);
+    const [explanation, run] = await Promise.all([
+      this.prisma.findingExplanation.findFirst({
+        where: { findingId },
+        orderBy: { id: "desc" },
+        select: { runId: true, exploitable: true, text: true, createdAt: true },
+      }),
+      this.prisma.run.findFirst({
+        where: { findingId },
+        orderBy: { id: "desc" },
+        select: { id: true, status: true },
+      }),
+    ]);
+    return FindingExplanationResponseSchema.parse({
+      explanation: explanation && {
+        ...explanation,
+        createdAt: explanation.createdAt.toISOString(),
+      },
+      run,
+    });
   }
 
   /** Accepts the risk of an open finding. The reason is kept in the audit log. */

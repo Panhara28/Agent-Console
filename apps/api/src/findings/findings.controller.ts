@@ -13,6 +13,7 @@ import {
   type AllFindingsQuery,
   AllFindingsQuerySchema,
   type Finding,
+  type FindingExplanationResponse,
   FindingIdParamSchema,
   type FindingPage,
   type IgnoreFindingRequest,
@@ -42,6 +43,12 @@ export class FindingsController {
   @Get(":id")
   get(@Param("id", findingId) id: string): Promise<Finding> {
     return this.findings.get(id);
+  }
+
+  @Authenticated()
+  @Get(":id/explanation")
+  explanation(@Param("id", findingId) id: string): Promise<FindingExplanationResponse> {
+    return this.findings.explanation(id);
   }
 
   @Roles(...APPROVER_ROLES)
