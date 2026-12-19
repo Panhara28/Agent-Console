@@ -29,6 +29,9 @@ export const IMPLEMENT_FIX_LIMITS: JobLimits = {
   timeLimitSeconds: 30 * 60,
 };
 
+/** A plan nobody approved or rejected expires after this long. */
+export const FIX_PLAN_TTL_MS = 7 * 24 * 3600_000;
+
 /** A worker that reports nothing for this long has lost its job. */
 export const LEASE_MS = 2 * 60_000;
 /** Added to the time limit, so a worker that stops an agent on time can still report it. */

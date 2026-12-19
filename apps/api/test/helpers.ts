@@ -46,6 +46,8 @@ export interface TestAppOptions {
   runStream?: Partial<RunStreamOptions>;
   /** The daily budgets. The object is used as given, so a test can change it while it runs. */
   budgets?: DailyBudgets;
+  /** Overrides for the configuration read from the environment. */
+  config?: Partial<AppConfig>;
 }
 
 const noNetwork: Fetch = () => Promise.reject(new Error("e2e tests don't call GitHub"));
@@ -55,7 +57,7 @@ export async function createTestApp(
   extraImports: Type[] = [],
   options: TestAppOptions = {},
 ): Promise<INestApplication> {
-  const config = testConfig();
+  const config = { ...testConfig(), ...options.config };
   const rateLimit: LoginRateLimitOptions = {
     ...DEFAULT_LOGIN_RATE_LIMIT,
     ipLimit: 10_000,

@@ -1,3 +1,4 @@
+import { FixPlanExpiry } from "./fix-plan-expiry";
 import { Module } from "@nestjs/common";
 import { GitHubModule } from "../github/github.module";
 import { InternalJobsController } from "../internal/internal-jobs.controller";
@@ -16,6 +17,7 @@ import { RunChanges } from "./run-changes.service";
     JobQueueService,
     JobDispatcher,
     JobSweeper,
+    FixPlanExpiry,
     { provide: JOB_QUEUE_OPTIONS, useValue: DEFAULT_JOB_QUEUE_OPTIONS },
     { provide: SWEEP_INTERVAL_MS, useValue: DEFAULT_SWEEP_INTERVAL_MS },
   ],

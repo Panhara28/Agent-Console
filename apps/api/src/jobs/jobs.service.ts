@@ -514,8 +514,8 @@ export class JobsService {
         saved = await this.saveFindings(tx, job, findings);
       }
     }
-    // A plan that didn't come about gives the finding back.
-    if (outcome.status === "failed" && job.type === "plan_fix") {
+    // A plan or a fix that didn't come about gives the finding back.
+    if (outcome.status === "failed" && (job.type === "plan_fix" || job.type === "implement_fix")) {
       await this.reopenFinding(tx, job, outcome.reason);
     }
     const usage = outcome.usage ?? NO_USAGE;

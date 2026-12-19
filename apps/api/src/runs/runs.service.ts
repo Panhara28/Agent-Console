@@ -12,9 +12,13 @@ import {
   EXPLANATION_ALREADY_ACTIVE,
   FINDING_NOT_OPEN,
   FIX_ALREADY_ACTIVE,
+  PLAN_NOT_AWAITING,
+  SELF_APPROVAL_FORBIDDEN,
   type FindingListQuery,
   type FindingPage,
   type JobLimits,
+  type ApprovePlanRequest,
+  type RejectPlanRequest,
   REVIEW_ALREADY_ACTIVE,
   REVIEW_LIMIT_REACHED,
   type Run,
@@ -26,7 +30,7 @@ import {
   RunSchema,
   type RunType,
 } from "@agent-console/shared";
-import { isOperatorRole } from "../access/access.decorators";
+import { isApproverRole, isOperatorRole } from "../access/access.decorators";
 import { AuditService } from "../audit/audit.service";
 import type { ClientInfo } from "../common/http";
 import { APP_CONFIG } from "../config/config.module";
@@ -35,10 +39,13 @@ import { findingPage } from "../findings/finding-records";
 import type { Prisma } from "../generated/prisma/client";
 import { GitHubAppClient } from "../github/github-app.client";
 import { type IdempotentResponse, IdempotencyService } from "../idempotency/idempotency.service";
+import { reopenFinding } from "../jobs/reopen-finding";
 import { JobDispatcher } from "../jobs/job-dispatcher.service";
 import {
   type DailyBudgets,
   EXPLAIN_LIMITS,
+  FIX_PLAN_TTL_MS,
+  IMPLEMENT_FIX_LIMITS,
   MAX_ACTIVE_REVIEWS_PER_USER,
   MAX_REVIEWS_PER_USER_PER_HOUR,
   PLAN_FIX_LIMITS,
@@ -46,6 +53,7 @@ import {
 } from "../jobs/job-policy";
 import { DAILY_BUDGETS, spentToday } from "../jobs/budgets";
 import { PrismaService } from "../prisma/prisma.service";
+import { retryOnWriteConflict } from "../common/write-conflict";
 import { lockUser } from "../users/admin-lock";
 
 /** Exactly the Run fields. A job's raw result and lease are never selected here. */
@@ -76,6 +84,12 @@ function toRun({ jobs, ...row }: Prisma.RunGetPayload<{ select: typeof RUN_SELEC
     finishedAt: row.finishedAt?.toISOString() ?? null,
   });
 }
+
+/** The stage a run starts in. A review or an explanation has none of its own. */
+const STAGE_OF: Partial<Record<RunType, "plan" | "code">> = {
+  plan_fix: "plan",
+  implement_fix: "code",
+};
 
 const ACTIVE = { status: { in: ["queued", "running"] } } satisfies Prisma.RunWhereInput;
 
@@ -190,6 +204,173 @@ export class RunsService {
       },
       implementRunId: row?.implementRunId ?? null,
     });
+  }
+
+  /**
+   * Approves a plan and queues the run that carries it out. Everything in one transaction, so a
+   * refused run (a limit, a budget) leaves the plan waiting.
+   */
+  async approveFix(
+    planRunId: string,
+    body: ApprovePlanRequest,
+    userId: string,
+    client: ClientInfo,
+  ): Promise<RunFixResponse> {
+    if (this.config.WORKER_API_TOKEN === undefined || !this.github.configured) {
+      throw new ServiceUnavailableException("Agent jobs are off");
+    }
+    const repositoryId = await this.repositoryOfPlan(planRunId);
+    let jobId: string | undefined;
+    await retryOnWriteConflict(() =>
+      this.prisma.$transaction(async (tx) => {
+        jobId = undefined;
+        // The same order as a start: the user, the repository, the budget. Then the plan.
+        await this.lockApprover(tx, userId, repositoryId);
+        await tx.$queryRaw`SELECT id FROM \`BudgetLock\` WHERE id = 1 FOR UPDATE`;
+        await this.usableRepository(tx, repositoryId);
+        const { plan, requestedById, commitSha } = await this.waitingPlan(tx, planRunId);
+        const selfApproved = requestedById === userId;
+        if (selfApproved && this.config.APPROVAL_SEPARATION_OF_DUTIES) {
+          throw conflictWithCode(
+            "A plan can't be approved by the person who asked for it",
+            SELF_APPROVAL_FORBIDDEN,
+            HttpStatus.FORBIDDEN,
+          );
+        }
+        const moved = await tx.fixPlan.updateMany({
+          where: { id: plan.id, status: "awaiting_approval" },
+          data: { status: "approved" },
+        });
+        if (moved.count !== 1) throw notAwaiting();
+        await tx.approval.create({
+          data: {
+            runId: planRunId,
+            stage: "plan",
+            decision: "approved",
+            userId,
+            comment: body.comment ?? null,
+          },
+          select: { id: true },
+        });
+        const { run, jobId: queued } = await this.createRun(tx, userId, client, {
+          repositoryId,
+          type: "implement_fix",
+          limits: IMPLEMENT_FIX_LIMITS,
+          findingId: plan.findingId,
+          commitSha,
+        });
+        jobId = queued;
+        await tx.fixPlan.update({
+          where: { id: plan.id },
+          data: { implementRunId: run.id },
+          select: { id: true },
+        });
+        await this.audit.record(
+          {
+            actor: { type: "user", id: userId },
+            action: "fix_plan.approved",
+            target: { type: "run", id: planRunId },
+            metadata: {
+              findingId: plan.findingId,
+              implementRunId: run.id,
+              ...(selfApproved ? { selfApproved: true } : {}),
+            },
+            ...client,
+          },
+          tx,
+        );
+      }),
+    );
+    if (jobId !== undefined) await this.dispatcher.dispatch(jobId);
+    return this.fix(planRunId);
+  }
+
+  /** Rejects a plan and gives the finding back. Whoever asked for the plan may reject it too. */
+  async rejectFix(
+    planRunId: string,
+    body: RejectPlanRequest,
+    userId: string,
+    client: ClientInfo,
+  ): Promise<RunFixResponse> {
+    const repositoryId = await this.repositoryOfPlan(planRunId);
+    await retryOnWriteConflict(() =>
+      this.prisma.$transaction(async (tx) => {
+        await this.lockApprover(tx, userId, repositoryId);
+        const { plan } = await this.waitingPlan(tx, planRunId);
+        const moved = await tx.fixPlan.updateMany({
+          where: { id: plan.id, status: "awaiting_approval" },
+          data: { status: "rejected" },
+        });
+        if (moved.count !== 1) throw notAwaiting();
+        await tx.approval.create({
+          data: {
+            runId: planRunId,
+            stage: "plan",
+            decision: "rejected",
+            userId,
+            comment: body.reason,
+          },
+          select: { id: true },
+        });
+        await this.audit.record(
+          {
+            actor: { type: "user", id: userId },
+            action: "fix_plan.rejected",
+            target: { type: "run", id: planRunId },
+            metadata: { findingId: plan.findingId },
+            ...client,
+          },
+          tx,
+        );
+        await reopenFinding(tx, this.audit, plan.findingId, planRunId, "rejected");
+      }),
+    );
+    return this.fix(planRunId);
+  }
+
+  /** The user, then the repository: the order every other change takes its locks in. */
+  private async lockApprover(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    repositoryId: string,
+  ): Promise<void> {
+    const user = await lockUser(tx, userId);
+    if (!user || user.disabledAt !== null || !isApproverRole(user.role)) {
+      throw new ForbiddenException();
+    }
+    await tx.$queryRaw`SELECT id FROM \`Repository\` WHERE id = ${repositoryId} FOR UPDATE`;
+  }
+
+  /** The plan, if it still waits and hasn't expired. Called under the locks. */
+  private async waitingPlan(tx: Prisma.TransactionClient, planRunId: string) {
+    const plan = await tx.fixPlan.findUnique({
+      where: { runId: planRunId },
+      select: {
+        id: true,
+        findingId: true,
+        status: true,
+        createdAt: true,
+        run: { select: { startedById: true, commitSha: true } },
+      },
+    });
+    if (!plan) throw new NotFoundException("Plan not found");
+    const expired = plan.createdAt.getTime() <= Date.now() - FIX_PLAN_TTL_MS;
+    if (plan.status !== "awaiting_approval" || expired) throw notAwaiting();
+    if (plan.run.commitSha === null) throw new ConflictException("The reviewed commit isn't known");
+    return {
+      plan,
+      requestedById: plan.run.startedById,
+      commitSha: plan.run.commitSha,
+    };
+  }
+
+  private async repositoryOfPlan(planRunId: string): Promise<string> {
+    const plan = await this.prisma.fixPlan.findUnique({
+      where: { runId: planRunId },
+      select: { run: { select: { repositoryId: true } } },
+    });
+    if (!plan) throw new NotFoundException("Plan not found");
+    return plan.run.repositoryId;
   }
 
   private async queue(
@@ -433,7 +614,7 @@ export class RunsService {
         findingId,
         commitSha: input.commitSha,
         // The pipeline has no stage of its own for an explanation.
-        stage: type === "plan_fix" ? "plan" : "security_review",
+        stage: STAGE_OF[type] ?? "security_review",
       },
       select: { id: true },
     });
@@ -456,6 +637,14 @@ export class RunsService {
   }
 }
 
-function conflictWithCode(message: string, code: string): ConflictException {
-  return new ConflictException({ statusCode: 409, error: "Conflict", message, code });
+function conflictWithCode(
+  message: string,
+  code: string,
+  status: HttpStatus = HttpStatus.CONFLICT,
+): HttpException {
+  const error = status === HttpStatus.FORBIDDEN ? "Forbidden" : "Conflict";
+  return new HttpException({ statusCode: status, error, message, code }, status);
 }
+
+const notAwaiting = () =>
+  conflictWithCode("This plan was already decided, or expired", PLAN_NOT_AWAITING);
