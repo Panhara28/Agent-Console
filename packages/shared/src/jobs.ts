@@ -61,6 +61,11 @@ export const JobUsageSchema = z
     inputTokens: z.number().int().min(0).max(2_147_483_647),
     outputTokens: z.number().int().min(0).max(2_147_483_647),
     costUsd: z.number().min(0).max(99_999),
+    /**
+     * True only when the cost is the gateway's final count for the whole job. Anything else counts
+     * as the job's whole cap in the daily budgets, so a crash can't make room.
+     */
+    costFinal: z.boolean().optional(),
   })
   .strict();
 export type JobUsage = z.infer<typeof JobUsageSchema>;

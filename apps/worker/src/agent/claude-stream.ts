@@ -71,7 +71,8 @@ export async function* readClaudeStream(
       const json = parseJson(line);
       const { type } = parse(LineSchema, json, "line");
       if (type === "result") {
-        if (result) throw new StreamError("The agent's output has two results");
+        // Subagents in the background can make the CLI print a result for each part of the run.
+        // Only the last one, after the process has ended, is the run's result.
         result = parse(ResultSchema, json, "result");
       } else if (type === "assistant") {
         const { message } = parse(AssistantSchema, json, "message");

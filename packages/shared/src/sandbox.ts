@@ -60,6 +60,17 @@ export const SandboxSourceMessageSchema = z.discriminatedUnion("type", [
 ]);
 export type SandboxSourceMessage = z.infer<typeof SandboxSourceMessageSchema>;
 
+/**
+ * What the sandbox reads on stdin: the length of the file list (4 bytes, big-endian), the list as
+ * JSON, then the gzipped tarball until the end. The worker writes it; the sandbox trusts none of it.
+ */
+export function encodeSandboxInput(input: SandboxInput, tarball: Uint8Array): Buffer {
+  const list = Buffer.from(JSON.stringify(input));
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(list.length);
+  return Buffer.concat([length, list, tarball]);
+}
+
 // The broker's API, for the worker. POST /jobs/:id takes the sandbox's input as its body and
 // answers with lines of BrokerLine: the container's output, wrapped, so the container can't write
 // a line that looks like the broker's own.

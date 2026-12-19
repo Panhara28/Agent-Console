@@ -30,10 +30,12 @@ import { GitHubAppClient } from "../github/github-app.client";
 import { type IdempotentResponse, IdempotencyService } from "../idempotency/idempotency.service";
 import { JobDispatcher } from "../jobs/job-dispatcher.service";
 import {
+  type DailyBudgets,
   MAX_ACTIVE_REVIEWS_PER_USER,
   MAX_REVIEWS_PER_USER_PER_HOUR,
   SECURITY_REVIEW_LIMITS,
 } from "../jobs/job-policy";
+import { DAILY_BUDGETS, spentToday } from "../jobs/budgets";
 import { PrismaService } from "../prisma/prisma.service";
 import { lockUser } from "../users/admin-lock";
 
@@ -82,6 +84,7 @@ export class RunsService {
     private readonly dispatcher: JobDispatcher,
     private readonly github: GitHubAppClient,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    @Inject(DAILY_BUDGETS) private readonly budgets: DailyBudgets,
   ) {}
 
   /** Queues a security review of the default branch. The commit is chosen when the job starts. */
@@ -116,6 +119,9 @@ export class RunsService {
             throw new ForbiddenException();
           }
           await tx.$queryRaw`SELECT id FROM \`Repository\` WHERE id = ${repositoryId} FOR UPDATE`;
+          // Shared by all repositories, so two starts can't both take the last of the total
+          // budget. Still before any plain read: the sums below then see every committed job.
+          await tx.$queryRaw`SELECT id FROM \`BudgetLock\` WHERE id = 1 FOR UPDATE`;
         },
         apply: async (tx) => {
           const created = await this.create(tx, repositoryId, userId, client);
@@ -216,6 +222,19 @@ export class RunsService {
     });
     if (recent >= MAX_REVIEWS_PER_USER_PER_HOUR) {
       throw limitReached(`You can start ${MAX_REVIEWS_PER_USER_PER_HOUR} reviews an hour`);
+    }
+    const spent = await spentToday(tx, repositoryId, new Date());
+    const cap = SECURITY_REVIEW_LIMITS.maxCostUsd;
+    const { perRepositoryUsd, totalUsd } = this.budgets;
+    if (spent.repository + cap > perRepositoryUsd) {
+      throw limitReached(
+        `This repository's daily budget of $${perRepositoryUsd} is used up until midnight UTC`,
+      );
+    }
+    if (spent.total + cap > totalUsd) {
+      throw limitReached(
+        `Today's budget of $${totalUsd} for all repositories is used up until midnight UTC`,
+      );
     }
     const { id: runId } = await tx.run.create({
       data: {

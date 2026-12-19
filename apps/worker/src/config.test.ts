@@ -1,4 +1,4 @@
-import { ConfigError, FORBIDDEN_SECRETS, loadJobsConfig } from "./config.js";
+import { ConfigError, FORBIDDEN_SECRETS, loadBrokerConfig, loadJobsConfig } from "./config.js";
 
 const valid = {
   NODE_ENV: "test",
@@ -68,5 +68,54 @@ describe("loadJobsConfig", () => {
     const env = { ...valid, REDIS_URL: "redis://redis:6379" };
     expect(loadJobsConfig(env)).not.toBeNull();
     expect(issuesOf({ ...env, NODE_ENV: "production" })).toContain("must include a password");
+  });
+});
+
+describe("loadBrokerConfig", () => {
+  const ca = () => Buffer.from("ca");
+  const env = {
+    NODE_ENV: "production",
+    BROKER_URL: "https://broker.internal:4300",
+    BROKER_TOKEN: "b".repeat(40),
+    BROKER_CA_FILE: "/run/secrets/broker-ca.pem",
+  };
+
+  it("is null without BROKER_URL: no job is taken", () => {
+    expect(loadBrokerConfig({ NODE_ENV: "production" }, ca)).toBeNull();
+    expect(loadBrokerConfig({ ...env, BROKER_URL: "" }, ca)).toBeNull();
+  });
+
+  it("reads HTTPS with our CA in production", () => {
+    expect(loadBrokerConfig(env, ca)).toEqual({
+      url: env.BROKER_URL,
+      token: env.BROKER_TOKEN,
+      ca: Buffer.from("ca"),
+    });
+  });
+
+  it.each([
+    ["plain HTTP", { BROKER_URL: "http://broker.internal:4300" }, "https"],
+    ["no CA", { BROKER_CA_FILE: "" }, "BROKER_CA_FILE"],
+    ["a short token", { BROKER_TOKEN: "short" }, "BROKER_TOKEN"],
+    ["a path", { BROKER_URL: "https://broker.internal:4300/jobs" }, "bare origin"],
+  ])("refuses %s in production", (_, change, message) => {
+    expect(() => loadBrokerConfig({ ...env, ...change }, ca)).toThrow(message);
+  });
+
+  it("allows plain HTTP without a CA in development", () => {
+    const dev = {
+      NODE_ENV: "development",
+      BROKER_URL: "http://localhost:4300",
+      BROKER_TOKEN: env.BROKER_TOKEN,
+    };
+    expect(loadBrokerConfig(dev, ca)).toEqual({ url: dev.BROKER_URL, token: dev.BROKER_TOKEN });
+  });
+
+  it("says when the CA file can't be read, without its content", () => {
+    expect(() =>
+      loadBrokerConfig(env, () => {
+        throw new Error("ENOENT");
+      }),
+    ).toThrow(ConfigError);
   });
 });

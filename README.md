@@ -58,6 +58,7 @@ GitHub setup (secrets, branch protection, environments) and server setup are the
 | `apps/worker`     | Agent job runner (ES module)              |
 | `apps/gateway`    | Model gateway for the sandboxes (3e)      |
 | `apps/broker`     | Starts one sandbox per job (3e)           |
+| `apps/isolation`  | Sandbox isolation suite (CI, gVisor)      |
 | `apps/sandbox`    | The sandbox image: extractor and kit (3e) |
 | `packages/shared` | zod schemas and types shared by all apps  |
 
@@ -189,8 +190,8 @@ If the database is busy (a row lock held for more than 3 s, an expired transacti
 | `GET /runs/:id/findings`                  | any signed-in user        | Query: `cursor`, `limit`, `severity`, `status`. The text is untrusted model output: show it as plain text only. |
 | `GET /runs/:id/events`                    | any signed-in user        | Live updates as server-sent events (see below).                                                                 |
 
-- Limits (`apps/api/src/jobs/job-policy.ts`): one active review per repository (409 `review_already_active`); three active per user and ten started per hour (429 `review_limit_reached`).
-- `WORKER_API_TOKEN` (at least 32 characters) is shared by the API and the worker. Without it agent jobs are off: starting a review answers 503. The worker takes no jobs either until the sandbox exists (PR 3e), so leave it empty until then.
+- Limits (`apps/api/src/jobs/job-policy.ts`): one active review per repository (409 `review_already_active`); three active per user and ten started per hour (429 `review_limit_reached`). Daily budgets, by UTC day: $30 per repository and $50 in total (429 `review_limit_reached`). A queued or running job counts its $5 cap, an ended one its final cost, or its cap when the cost isn't final.
+- `WORKER_API_TOKEN` (at least 32 characters) is shared by the API and the worker. Without it agent jobs are off: starting a review answers 503. The worker also needs `BROKER_URL` and `BROKER_TOKEN` to take jobs: without `BROKER_URL` it logs that agent jobs are off. Outside development and tests the broker URL must be HTTPS, with our CA in `BROKER_CA_FILE`.
 - A job row commits first and its id goes to BullMQ afterwards. Every 30 seconds a sweeper in the API adds jobs the queue missed, fails jobs whose worker stopped reporting or that no worker started within two hours, and deletes expired idempotency keys, and the events and raw answers of jobs that ended 30 days ago.
 - `/internal/jobs/:id/start`, `/source-token` and `/events` are for the worker only (`@WorkerOnly()`, a bearer token). They never look at a session, and the reverse proxy must block `/internal/`.
 
@@ -207,8 +208,9 @@ If the database is busy (a row lock held for more than 3 s, an expired transacti
 
 1. Takes a job id from the queue and starts the job, which gives it a lease. Every report renews the lease.
 2. Gets a GitHub token for this one repository, reads the commit's file list, downloads the source as a tarball and revokes the token. It follows one redirect, only to `codeload.github.com`, without the `Authorization` header. It never unpacks the source or runs git.
-3. Hands the source to an `AgentRunner`. Its sandbox unpacks the source, compares every path and blob hash with GitHub's list, then runs the agent. Today only tests have a runner, which replays stored output.
-4. Accepts exactly one JSON block with findings. Anything else fails the job and keeps the raw answer, which is never in the log that viewers see. A job also fails at its turn, cost or time limit, or when the source doesn't match the list.
+3. Hands the source to an `AgentRunner`. Its sandbox unpacks the source, compares every path and blob hash with GitHub's list, then runs the agent. The runner is `BrokerRunner` (`apps/worker/src/agent/broker-runner.ts`): it sends the job to the broker, which starts one sandbox for it. The job's cost is the gateway's count, not the CLI's. While the broker is busy the worker leaves the job queued.
+
+To run jobs on your own machine (runc, **trusted repositories only**), follow `docs/local-sandbox.md`. The isolation suite under gVisor runs in CI (`.github/workflows/isolation.yml`, `apps/isolation`). 4. Accepts exactly one JSON block with findings. Anything else fails the job and keeps the raw answer, which is never in the log that viewers see. A job also fails at its turn, cost or time limit, or when the source doesn't match the list.
 
 - Worker settings: `WORKER_API_TOKEN` (empty: jobs are off), `WORKER_API_URL` (the API's origin on the private network, such as `http://api:4000`) and `REDIS_URL`. With jobs on, `NODE_ENV` is required too, and except in development and tests the worker refuses to start if its environment has a database, GitHub App, webhook or Anthropic secret.
 - Submodules and Git LFS content can't be reviewed. The run's log names them.

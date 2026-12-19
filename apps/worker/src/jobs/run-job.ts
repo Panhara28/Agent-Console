@@ -52,6 +52,12 @@ class Stopped extends Error {}
 export async function runJob(jobId: string, deps: JobDependencies): Promise<void> {
   const { api, log, shutdown } = deps;
   if (shutdown.aborted) return;
+  // Before the API starts the job: if the sandbox is busy, the job stays queued, and the API's
+  // sweeper adds it to the queue again.
+  if (deps.runner.ready && !(await deps.runner.ready())) {
+    log("info", "the sandbox is busy: the job stays queued", { jobId });
+    return;
+  }
   // The time limit counts from before the start, so it always ends before the API's own deadline.
   const requestedAt = Date.now();
   let job: StartJobResponse;

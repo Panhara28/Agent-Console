@@ -1,0 +1,63 @@
+# The sandbox isolation suite under gVisor (docs/plans/phase-3.md, "Changed 2026-12-18: local only,
+# isolation in CI"). Real broker, gateway code and sandbox image; a fake Anthropic API; no secrets,
+# no real API key, nothing sent to Anthropic.
+name: Sandbox isolation
+
+on:
+  pull_request:
+    paths:
+      - "apps/sandbox/**"
+      - "apps/broker/**"
+      - "apps/gateway/**"
+      - "apps/isolation/**"
+      - "packages/shared/**"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/isolation.yml"
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  isolation:
+    name: Sandbox isolation (runsc)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # gVisor's release, and the SHA-512 of its tarball as published next to it. Change both
+      # together, after checking the new checksum against gVisor's own .sha512 file.
+      RUNSC_RELEASE: "20261207.4"
+      RUNSC_SHA512: "acef18193eb7922ce0b3eb04c8b958779a34eec4f198ad00e16774930c80ce9ddd999fa3e2f34bbe8323c51c9688a98ba063baa835b75e95ec56e7f6302332c9"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0; reads "packageManager" from package.json
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @agent-console/shared build
+      - name: Install gVisor (runsc), checked against its pinned SHA-512
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o gvisor.tar.bz2 \
+            "https://storage.googleapis.com/gvisor/releases/release/${RUNSC_RELEASE}/x86_64/gvisor.tar.bz2"
+          printf '%s  gvisor.tar.bz2\n' "${RUNSC_SHA512}" > gvisor.tar.bz2.sha512
+          sha512sum --check --strict gvisor.tar.bz2.sha512
+          tar -xjf gvisor.tar.bz2 runsc containerd-shim-runsc-v1
+          sudo install -m 0755 runsc containerd-shim-runsc-v1 /usr/local/bin/
+          sudo /usr/local/bin/runsc install
+          sudo systemctl restart docker
+          docker info --format '{{json .Runtimes}}' | grep -q '"runsc"'
+          docker version --format 'Docker Engine {{.Server.Version}}'
+          runsc --version
+      - name: Isolation suite under runsc
+        run: pnpm --filter isolation test:runsc

@@ -12,6 +12,9 @@ FROM node:22.21.0-bookworm-slim@sha256:f9f7f95dcf1f007b007c4dcd44ea8f7773f931b71
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=build --chown=root:root /out /app
+# A folder for the control socket, for a volume shared with the broker only: a volume mounted
+# here starts with this owner.
+RUN mkdir -p /run/ac-gateway && chown node:node /run/ac-gateway && chmod 0750 /run/ac-gateway
 USER node
 EXPOSE 4200
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \

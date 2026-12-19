@@ -127,10 +127,19 @@ describe("readClaudeStream", () => {
     expect(end.outcome).toBe("completed");
   });
 
+  it("takes the last result when the CLI prints more than one", async () => {
+    const early = result({ result: "partial" });
+    expect((await lines(early, message("b"), result({ result: "final" }))).result).toMatchObject({
+      outcome: "completed",
+      text: "final",
+    });
+    const failedLast = result({ subtype: "error_during_execution" });
+    expect((await lines(early, failedLast)).result).toEqual(failed("error_during_execution"));
+  });
+
   it.each<[string, unknown[], ReturnType<typeof failed>]>([
     ["no output", [], failed("without a result")],
     ["no result", [message("a")], failed("without a result")],
-    ["two results", [result(), result({ result: "other" })], failed("two results")],
     [
       "text between the lines",
       [message("a"), "Segmentation fault", result()],

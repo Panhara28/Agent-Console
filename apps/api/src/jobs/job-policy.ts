@@ -23,6 +23,22 @@ export const JOB_LOG_RETENTION_MS = 30 * 24 * 3600_000;
 export const MAX_ACTIVE_REVIEWS_PER_USER = 3;
 export const MAX_REVIEWS_PER_USER_PER_HOUR = 10;
 
+/**
+ * Daily budgets in USD, per UTC day (docs/plans/phase-3.md, "Daily budgets"). A queued or running
+ * job counts its whole cap; an ended one its final cost, or its whole cap when the cost isn't
+ * final. A review is refused when its own cap would take a sum over either budget.
+ */
+export interface DailyBudgets {
+  perRepositoryUsd: number;
+  totalUsd: number;
+}
+export const DEFAULT_DAILY_BUDGETS: DailyBudgets = { perRepositoryUsd: 30, totalUsd: 50 };
+
+/** Midnight UTC of the day `now` is in. */
+export function startOfUtcDay(now: Date): Date {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+}
+
 /** When a lease given or renewed now ends. It never outlives the job's time limit. */
 export function leaseEnd(now: Date, startedAt: Date, timeLimitSeconds: number): Date {
   const hardEnd = startedAt.getTime() + timeLimitSeconds * 1000 + FINISH_GRACE_MS;

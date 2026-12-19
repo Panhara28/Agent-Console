@@ -29,7 +29,6 @@
       "Read(//boot/**)",
       "Read(//media/**)",
       "Read(//.dockerenv)",
-      "Read(//work/*)",
       "Read(//work/repo/**/*.PNG)",
       "Read(//work/repo/**/*.Png)",
       "Read(//work/repo/**/*.png)",

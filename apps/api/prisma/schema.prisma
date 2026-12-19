@@ -365,6 +365,9 @@ model Job {
   inputTokens         Int            @default(0)
   outputTokens        Int            @default(0)
   costUsd             Decimal        @default(0) @db.Decimal(10, 4)
+  /// True only when costUsd is the gateway's final count. Otherwise the daily budgets count the
+  /// job's whole cap, so a crash can't make room.
+  costFinal           Boolean        @default(false)
   failureReason       FailureReason?
   /// The agent's answer when it wasn't valid. Untrusted, and never sent to browsers.
   rawResult           String?        @db.MediumText
@@ -423,4 +426,10 @@ model Finding {
   @@unique([runId, fingerprint])
   @@index([repositoryId, fingerprint])
   @@index([jobId])
+}
+
+/// One row (id 1). Starting a review locks it after the user and the repository, so the daily
+/// budgets are checked one start at a time, across all repositories.
+model BudgetLock {
+  id Int @id
 }

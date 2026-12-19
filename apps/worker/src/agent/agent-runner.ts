@@ -35,6 +35,8 @@ export type AgentResult =
  */
 export interface AgentRunner {
   run(request: AgentRequest): AsyncGenerator<AgentEvent, AgentResult, void>;
+  /** Whether a sandbox is free now. When it isn't, the job stays queued in the API. */
+  ready?(): Promise<boolean>;
 }
 
 export const NO_USAGE: JobUsage = { turns: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 };

@@ -1,5 +1,5 @@
 import { Readable } from "node:stream";
-import { type SandboxInput, SandboxInputSchema } from "@agent-console/shared";
+import { encodeSandboxInput, type SandboxInput, SandboxInputSchema } from "@agent-console/shared";
 
 // What the sandbox reads on stdin: the length of GitHub's file list (4 bytes, big-endian), the
 // list as JSON, then the gzipped tarball until the end. The worker writes it; nothing of it is
@@ -24,13 +24,8 @@ export class InputError extends Error {
   }
 }
 
-/** Writes the input as the sandbox reads it. For the worker (and tests). */
-export function encodeInput(input: SandboxInput, tarball: Uint8Array): Buffer {
-  const list = Buffer.from(JSON.stringify(input));
-  const length = Buffer.alloc(4);
-  length.writeUInt32BE(list.length);
-  return Buffer.concat([length, list, tarball]);
-}
+/** Writes the input as the sandbox reads it (the worker's side, in shared). */
+export const encodeInput = encodeSandboxInput;
 
 export async function readInput(
   stream: AsyncIterable<Buffer>,

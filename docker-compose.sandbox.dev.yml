@@ -1,0 +1,50 @@
+# Local development only: the model gateway and the broker on Docker Desktop, with runc.
+# runc is NOT an isolation boundary: review only repositories you trust (docs/local-sandbox.md).
+# Never use this file in production, where the broker refuses anything but runsc.
+#
+# Build the images first (docs/local-sandbox.md). Values come from your shell, never a file:
+#   ANTHROPIC_API_KEY, GATEWAY_CONTROL_TOKEN, BROKER_TOKEN.
+
+name: agent-console-sandbox-dev
+
+services:
+  gateway:
+    image: ac-gateway:dev
+    container_name: ac-dev-gateway
+    environment:
+      NODE_ENV: development
+      # Empty after `up`, so `logs` and `down` work; the gateway refuses to start without it.
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      GATEWAY_CONTROL_TOKEN: "${GATEWAY_CONTROL_TOKEN:?export it first, see docs/local-sandbox.md}"
+      GATEWAY_CONTROL_SOCKET: /run/ac-gateway/control.sock
+    volumes:
+      - gateway-control:/run/ac-gateway
+    # No ports: only the sandboxes reach it, on their job networks.
+    mem_limit: 512m
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+
+  broker:
+    image: ac-broker:dev
+    container_name: ac-dev-broker
+    depends_on: [gateway]
+    environment:
+      NODE_ENV: development
+      BROKER_TOKEN: "${BROKER_TOKEN:?export it first, see docs/local-sandbox.md}"
+      GATEWAY_CONTROL_TOKEN: "${GATEWAY_CONTROL_TOKEN:?export it first, see docs/local-sandbox.md}"
+      GATEWAY_CONTROL_SOCKET: /run/ac-gateway/control.sock
+      GATEWAY_CONTAINER: ac-dev-gateway
+      SANDBOX_IMAGE: ac-sandbox:dev
+      SANDBOX_RUNTIME: runc
+    volumes:
+      - gateway-control:/run/ac-gateway
+      - /var/run/docker.sock:/var/run/docker.sock
+    # The Docker socket's group inside Docker Desktop's VM (0 there; `stat -c %g` on Linux).
+    group_add: ["${DOCKER_SOCKET_GID:-0}"]
+    ports:
+      - "127.0.0.1:4300:4300"
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  gateway-control:

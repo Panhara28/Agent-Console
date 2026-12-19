@@ -18,6 +18,8 @@ import { PasswordService } from "../src/auth/password.service";
 import { type Fetch, GITHUB_FETCH } from "../src/github/github-app.client";
 import { JOB_QUEUE_OPTIONS, type JobQueueOptions } from "../src/jobs/job-queue.service";
 import { SWEEP_INTERVAL_MS } from "../src/jobs/job-sweeper.service";
+import { DAILY_BUDGETS } from "../src/jobs/budgets";
+import { DEFAULT_DAILY_BUDGETS, type DailyBudgets } from "../src/jobs/job-policy";
 import { PrismaService } from "../src/prisma/prisma.service";
 import {
   DEFAULT_RUN_STREAM_OPTIONS,
@@ -42,6 +44,8 @@ export interface TestAppOptions {
   githubFetch?: Fetch;
   /** Overrides for the event streams: tests don't wait for the real intervals. */
   runStream?: Partial<RunStreamOptions>;
+  /** The daily budgets. The object is used as given, so a test can change it while it runs. */
+  budgets?: DailyBudgets;
 }
 
 const noNetwork: Fetch = () => Promise.reject(new Error("e2e tests don't call GitHub"));
@@ -69,6 +73,10 @@ export async function createTestApp(
     .useValue({ ...DEFAULT_RUN_STREAM_OPTIONS, ...options.runStream })
     .overrideProvider(SWEEP_INTERVAL_MS)
     .useValue(null)
+    // Every spec shares one database, where each queued or running job counts $5 towards the
+    // total: the real total would refuse reviews across specs. Budget tests pass their own.
+    .overrideProvider(DAILY_BUDGETS)
+    .useValue(options.budgets ?? { ...DEFAULT_DAILY_BUDGETS, totalUsd: 1_000_000 })
     .overrideProvider(JOB_QUEUE_OPTIONS)
     .useValue({ name: `test-${randomUUID()}` } satisfies JobQueueOptions)
     .compile();

@@ -1,0 +1,15 @@
+{
+  "name": "isolation",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test:runsc": "SANDBOX_RUNTIME=runsc NODE_OPTIONS=--experimental-vm-modules jest --runInBand",
+    "test:local": "SANDBOX_RUNTIME=runc NODE_OPTIONS=--experimental-vm-modules jest --runInBand"
+  },
+  "dependencies": {
+    "@agent-console/shared": "workspace:*"
+  }
+}
