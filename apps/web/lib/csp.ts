@@ -3,7 +3,11 @@
  * Styles allow 'unsafe-inline' because the UI components set style attributes, which
  * can't carry a nonce.
  */
-export function contentSecurityPolicy(nonce: string, isDevelopment: boolean): string {
+export function contentSecurityPolicy(
+  nonce: string,
+  isDevelopment: boolean,
+  apiOrigin: string,
+): string {
   // React uses eval for error stacks in development only.
   const evalInDevelopment = isDevelopment ? " 'unsafe-eval'" : "";
   return [
@@ -12,7 +16,7 @@ export function contentSecurityPolicy(nonce: string, isDevelopment: boolean): st
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:",
     "font-src 'self'",
-    "connect-src 'self'",
+    `connect-src 'self' ${apiOrigin}`,
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",

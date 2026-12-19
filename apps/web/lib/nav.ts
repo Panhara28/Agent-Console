@@ -1,11 +1,14 @@
 import { FolderGit2, History, LayoutDashboard, Play, ShieldAlert, Users } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import type { Role } from "@agent-console/shared";
 
 export interface PageMeta {
   href: string;
   title: string;
   description: string;
   icon: LucideIcon;
+  /** Hidden from everyone else. The API enforces the same rule. */
+  adminOnly?: boolean;
 }
 
 export const PAGES = {
@@ -38,12 +41,14 @@ export const PAGES = {
     title: "Audit log",
     description: "Who changed what, and when.",
     icon: History,
+    adminOnly: true,
   },
   users: {
     href: "/users",
     title: "Users",
     description: "Accounts and their roles.",
     icon: Users,
+    adminOnly: true,
   },
 } satisfies Record<string, PageMeta>;
 
@@ -54,6 +59,14 @@ export const NAV_GROUPS: { label: string; items: PageKey[] }[] = [
   { label: "Work", items: ["repositories", "runs", "findings"] },
   { label: "Administration", items: ["audit", "users"] },
 ];
+
+/** The navigation a role sees: pages it can't open are left out. */
+export function navFor(role: Role) {
+  return NAV_GROUPS.map(({ label, items }) => ({
+    label,
+    items: items.filter((key) => role === "admin" || !(PAGES[key] as PageMeta).adminOnly),
+  })).filter((group) => group.items.length > 0);
+}
 
 const isWithin = (pathname: string, href: string) =>
   href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
