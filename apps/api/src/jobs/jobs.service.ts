@@ -10,6 +10,7 @@ import {
   type AgentFinding,
   AgentFindingSchema,
   type ExplanationResult,
+  type FixPlanResult,
   type FailureReason,
   type JobConflictCode,
   type JobEvent,
@@ -111,7 +112,12 @@ type Refusal = "user_disabled" | "user_role_lost";
 const NO_USAGE: JobUsage = { turns: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 };
 
 type Outcome =
-  | { status: "succeeded"; usage: JobUsage; explanation?: ExplanationResult }
+  | {
+      status: "succeeded";
+      usage: JobUsage;
+      explanation?: ExplanationResult;
+      plan?: FixPlanResult;
+    }
   | { status: "failed"; reason: FailureReason; usage?: JobUsage; rawResult?: string };
 
 /**
@@ -205,10 +211,11 @@ export class JobsService {
         data: { sourceTokenIssuedAt: now },
         select: { id: true },
       });
-      // An explanation reads what was reviewed, not what the branch holds now.
-      const commitSha = job.type === "explain_finding" ? job.run.commitSha : null;
+      // An explanation or a fix reads what was reviewed, not what the branch holds now.
+      const pinned = job.type !== "security_review";
+      const commitSha = pinned ? job.run.commitSha : null;
       // Never fall back to the branch head; the run is created with its commit.
-      if (job.type === "explain_finding" && !commitSha) return "source_unavailable" as const;
+      if (pinned && !commitSha) return "source_unavailable" as const;
       return { repository: job.run.repository, commitSha };
     });
     if (typeof claimed === "string") throw conflict(claimed);
@@ -288,7 +295,12 @@ export class JobsService {
             tx,
             job,
             payload.outcome === "succeeded"
-              ? { status: "succeeded", usage: payload.usage, explanation: payload.explanation }
+              ? {
+                  status: "succeeded",
+                  usage: payload.usage,
+                  explanation: payload.explanation,
+                  plan: payload.plan,
+                }
               : {
                   status: "failed",
                   reason: payload.reason,
@@ -481,6 +493,19 @@ export class JobsService {
           select: { id: true },
         });
       }
+    } else if (outcome.status === "succeeded" && job.type === "plan_fix") {
+      const { findingId } = job.run;
+      if (!findingId || !outcome.plan) {
+        outcome = { status: "failed", reason: "invalid_output", usage: outcome.usage };
+      } else {
+        await tx.fixPlan.create({
+          data: { findingId, runId: job.runId, ...outcome.plan },
+          select: { id: true },
+        });
+      }
+    } else if (outcome.status === "succeeded" && job.type === "implement_fix") {
+      // Carrying out a plan is not built yet: nothing may count it as done.
+      outcome = { status: "failed", reason: "invalid_output", usage: outcome.usage };
     } else if (outcome.status === "succeeded") {
       const findings = await this.reportedFindings(tx, job.id);
       if (findings === null) {
@@ -488,6 +513,10 @@ export class JobsService {
       } else {
         saved = await this.saveFindings(tx, job, findings);
       }
+    }
+    // A plan that didn't come about gives the finding back.
+    if (outcome.status === "failed" && job.type === "plan_fix") {
+      await this.reopenFinding(tx, job, outcome.reason);
     }
     const usage = outcome.usage ?? NO_USAGE;
     const failureReason = outcome.status === "failed" ? outcome.reason : null;
@@ -521,6 +550,26 @@ export class JobsService {
           costUsd: usage.costUsd,
         },
         ...client,
+      },
+      tx,
+    );
+  }
+
+  /** `fixing` back to `open`. Conditional, so a finding that moved on is left as it is. */
+  private async reopenFinding(tx: Tx, job: LockedJob, reason: FailureReason): Promise<void> {
+    const { findingId } = job.run;
+    if (!findingId) return;
+    const moved = await tx.finding.updateMany({
+      where: { id: findingId, status: "fixing" },
+      data: { status: "open" },
+    });
+    if (moved.count !== 1) return;
+    await this.audit.record(
+      {
+        actor: { type: "system", id: "jobs" },
+        action: "finding.status_changed",
+        target: { type: "finding", id: findingId },
+        metadata: { from: "fixing", to: "open", runId: job.runId, reason },
       },
       tx,
     );
@@ -578,7 +627,7 @@ export class JobsService {
 function publicPayload(event: JobEvent): Prisma.InputJsonObject {
   if (event.type !== "job_finished") return event.payload;
   const { payload } = event;
-  // The explanation and the raw answer are stored in their own places.
+  // The explanation, the plan and the raw answer are stored in their own places.
   if (payload.outcome === "succeeded") return { outcome: payload.outcome, usage: payload.usage };
   const { outcome, reason, usage } = payload;
   return { outcome, reason, usage };

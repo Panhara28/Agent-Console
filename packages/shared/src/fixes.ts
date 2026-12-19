@@ -203,3 +203,26 @@ export const RejectPlanRequestSchema = z
   })
   .strict();
 export type RejectPlanRequest = z.infer<typeof RejectPlanRequestSchema>;
+
+/** GET /runs/:id/fix, for a plan_fix or an implement_fix run. Every text is untrusted. */
+export const RunFixResponseSchema = z
+  .object({
+    findingId: z.string(),
+    /** The plan_fix run: this run, or the one that this implement_fix run carries out. */
+    planRunId: z.string(),
+    /** Null until the plan_fix job has succeeded. */
+    plan: z
+      .object({
+        status: FixPlanStatusSchema,
+        summary: z.string(),
+        text: z.string(),
+        files: z.array(z.string()),
+        createdAt: z.string(),
+      })
+      .strict()
+      .nullable(),
+    /** Set once the plan is approved. */
+    implementRunId: z.string().nullable(),
+  })
+  .strict();
+export type RunFixResponse = z.infer<typeof RunFixResponseSchema>;
