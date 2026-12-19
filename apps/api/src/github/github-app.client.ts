@@ -6,6 +6,24 @@ import { APP_CONFIG } from "../config/config.module";
 import type { AppConfig } from "../config/env";
 import { IdSchema, RefSchema } from "./events/fields";
 import { installationProblems } from "./installation-rules";
+import {
+  CommitSchema,
+  PublishInputSchema,
+  PullSchema,
+  RefCreatedSchema,
+  ShaOnlySchema,
+  TreeSchema,
+  type PublishedChange,
+  type PublishInput,
+} from "./publish";
+import {
+  type GitTree,
+  type PlannedChange,
+  planTreeChanges,
+  TreePlanError,
+  type TreeReader,
+} from "./tree-plan";
+import { writeRefusal } from "./write-allowlist";
 
 export const GITHUB_API = "https://api.github.com";
 /** Per call, response body included. */
@@ -25,7 +43,13 @@ export type GitHubFailure =
   /** GitHub answered for another repository than the one the token covers. */
   | "mismatch"
   /** The installation is gone, suspended, or no longer has exactly the approved access. */
-  | "not_approved";
+  | "not_approved"
+  /** The change doesn't fit the reviewed commit (see TreeProblem). Nothing was written. */
+  | "change_refused"
+  /** The branch exists already. Nothing is written to an existing branch. */
+  | "branch_exists"
+  /** GitHub won't open a draft pull request here. We never open a normal one instead. */
+  | "draft_unsupported";
 
 /**
  * The only error this client throws. It never carries Octokit's error, which holds the request
@@ -66,6 +90,13 @@ export function guardedFetch(fetch: Fetch, timeoutMs = GITHUB_TIMEOUT_MS): Fetch
   return async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.origin !== GITHUB_API) throw new Error("Refused a request outside the GitHub API");
+    // A Request's body can't be read here, so a write must come as a URL and a string body.
+    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+    const refusal =
+      input instanceof Request && !["GET", "HEAD"].includes(method.toUpperCase())
+        ? "Refused a GitHub write that can't be checked"
+        : writeRefusal(method, url.pathname, init?.body);
+    if (refusal !== null) throw new Error(refusal);
     const response = await fetch(url, {
       ...init,
       redirect: "manual",
@@ -81,6 +112,17 @@ export function guardedFetch(fetch: Fetch, timeoutMs = GITHUB_TIMEOUT_MS): Fetch
       headers: response.headers,
     });
   };
+}
+
+function statusOf(err: unknown): number | undefined {
+  const { status } = err as { status?: unknown };
+  return typeof status === "number" ? status : undefined;
+}
+
+/** GitHub's own words for a refusal. Read to choose an error, never stored or logged. */
+function messageOf(err: unknown): string {
+  const message = (err as { response?: { data?: { message?: unknown } } }).response?.data?.message;
+  return typeof message === "string" ? message : "";
 }
 
 function toGitHubError(err: unknown): GitHubError {
@@ -319,6 +361,171 @@ export class GitHubAppClient {
     } catch (err) {
       if (token !== undefined) await this.revokeToken(token);
       throw toGitHubError(err);
+    }
+  }
+
+  /**
+   * Publishes an approved change: blobs, a tree and a commit on the reviewed commit, a new branch
+   * under `agent-console/`, and a draft pull request. The write token lives only in this call: one
+   * repository, `contents: write` and `pull_requests: write`, revoked in a `finally`. Nothing
+   * here merges, updates or deletes. The caller has checked the approval; this checks the rest.
+   */
+  async publishChange(
+    input: PublishInput,
+    /** Called once the branch exists, so the caller can record it before the pull request. */
+    onPushed?: (pushed: { branch: string; commitSha: string }) => Promise<void>,
+  ): Promise<PublishedChange> {
+    const checked = PublishInputSchema.parse(input);
+    const { owner, name, branch, baseSha } = checked;
+    const installation = await this.findInstallation(owner, name);
+    if (
+      installation?.id !== checked.installationId ||
+      installation.suspended ||
+      installationProblems(installation).length > 0
+    ) {
+      throw new GitHubError("not_approved");
+    }
+    let token: string | undefined;
+    try {
+      const issued = await this.appAuth({
+        type: "installation",
+        installationId: checked.installationId,
+        repositoryIds: [checked.repositoryId],
+        permissions: { contents: "write", pull_requests: "write" },
+      });
+      if (!issued.token) throw new GitHubError("unavailable");
+      token = issued.token;
+      const authorization = `bearer ${token}`;
+      const granted = issued.permissions ?? {};
+      const exact: Record<string, string> = {
+        contents: "write",
+        pull_requests: "write",
+        metadata: "read",
+      };
+      const tooMuch = Object.entries(granted).some(([key, level]) => exact[key] !== level);
+      const { data: repo } = await this.request("GET /repos/{owner}/{repo}", {
+        owner,
+        repo: name,
+        headers: { authorization },
+      });
+      const found = RepositorySchema.parse(repo);
+      if (
+        tooMuch ||
+        granted.contents !== "write" ||
+        granted.pull_requests !== "write" ||
+        issued.repositoryIds?.length !== 1 ||
+        issued.repositoryIds[0] !== checked.repositoryId ||
+        found.id !== checked.repositoryId
+      ) {
+        throw new GitHubError("mismatch");
+      }
+      const where = { owner, repo: name, headers: { authorization } };
+
+      const { data: baseCommit } = await this.request(
+        "GET /repos/{owner}/{repo}/git/commits/{commit_sha}",
+        {
+          ...where,
+          commit_sha: baseSha,
+        },
+      );
+      const base = CommitSchema.parse(baseCommit);
+      if (base.sha !== baseSha) throw new GitHubError("mismatch");
+
+      const trees = new Map<string, GitTree>();
+      const read: TreeReader = async (sha) => {
+        const cached = trees.get(sha);
+        if (cached) return cached;
+        const { data } = await this.request("GET /repos/{owner}/{repo}/git/trees/{tree_sha}", {
+          ...where,
+          tree_sha: sha,
+        });
+        const parsed = TreeSchema.parse(data);
+        const tree = { sha: parsed.sha, truncated: parsed.truncated, entries: parsed.tree };
+        trees.set(sha, tree);
+        return tree;
+      };
+      let planned: PlannedChange[];
+      try {
+        planned = await planTreeChanges(base.tree.sha, checked.files, read);
+      } catch (err) {
+        if (err instanceof TreePlanError) throw new GitHubError("change_refused");
+        throw err;
+      }
+
+      const entries: { path: string; mode: string; type: "blob"; sha: string | null }[] = [];
+      for (const change of planned) {
+        if (change.action === "delete") {
+          entries.push({ path: change.path, mode: change.mode, type: "blob", sha: null });
+          continue;
+        }
+        const { data } = await this.request("POST /repos/{owner}/{repo}/git/blobs", {
+          ...where,
+          content: Buffer.from(change.content ?? "", "utf8").toString("base64"),
+          encoding: "base64",
+        });
+        entries.push({
+          path: change.path,
+          mode: change.mode,
+          type: "blob",
+          sha: ShaOnlySchema.parse(data).sha,
+        });
+      }
+      const { data: treeData } = await this.request("POST /repos/{owner}/{repo}/git/trees", {
+        ...where,
+        base_tree: base.tree.sha,
+        tree: entries as never,
+      });
+      const { data: commitData } = await this.request("POST /repos/{owner}/{repo}/git/commits", {
+        ...where,
+        message: checked.commitMessage,
+        tree: ShaOnlySchema.parse(treeData).sha,
+        parents: [baseSha],
+      });
+      const commitSha = ShaOnlySchema.parse(commitData).sha;
+
+      try {
+        const { data: created } = await this.request("POST /repos/{owner}/{repo}/git/refs", {
+          ...where,
+          ref: `refs/heads/${branch}`,
+          sha: commitSha,
+        });
+        if (RefCreatedSchema.parse(created).object.sha !== commitSha) {
+          throw new GitHubError("mismatch");
+        }
+      } catch (err) {
+        // 422 is "Reference already exists". Nothing is ever written to an existing branch.
+        if (statusOf(err) === 422) throw new GitHubError("branch_exists", 422);
+        throw err;
+      }
+      await onPushed?.({ branch, commitSha });
+
+      let pull: z.infer<typeof PullSchema>;
+      try {
+        const { data } = await this.request("POST /repos/{owner}/{repo}/pulls", {
+          ...where,
+          title: checked.title,
+          body: checked.body,
+          head: branch,
+          base: found.default_branch,
+          draft: true,
+        });
+        pull = PullSchema.parse(data);
+      } catch (err) {
+        if (statusOf(err) === 422 && /draft/i.test(messageOf(err))) {
+          throw new GitHubError("draft_unsupported", 422);
+        }
+        throw err;
+      }
+      // A pull request that isn't a draft would be open to a merge click. Never accept one.
+      if (!pull.draft || pull.head.ref !== branch) {
+        this.logger.error(`GitHub opened pull request #${pull.number} that isn't a draft`);
+        throw new GitHubError("mismatch");
+      }
+      return { branch, commitSha, pullRequestNumber: pull.number, pullRequestUrl: pull.html_url };
+    } catch (err) {
+      throw toGitHubError(err);
+    } finally {
+      if (token !== undefined) await this.revokeToken(token);
     }
   }
 
