@@ -1,9 +1,34 @@
 import { z } from "zod";
-import { type ChangeFile, ChangeSetSchema } from "@agent-console/shared";
+import { type ChangeFile, ChangeFilesSchema } from "@agent-console/shared";
 import { IdSchema, RefSchema } from "./events/fields";
 import { FIX_BRANCH_PREFIX } from "./write-allowlist";
 
 const Sha = z.string().regex(/^[0-9a-f]{40}$/);
+
+/**
+ * Text the API composes. Defense in depth: it refuses direction and control characters, and the
+ * markers that skip CI or close issues, which would let agent text change what the PR triggers.
+ */
+const serverText = (max: number) =>
+  z
+    .string()
+    .max(max)
+    // eslint-disable-next-line no-control-regex -- the point is to refuse them
+    .refine(
+      (text) =>
+        !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/u.test(
+          text,
+        ),
+      {
+        message: "Contains hidden characters",
+      },
+    )
+    .refine(
+      (text) => !/\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|skip-checks:/i.test(text),
+      {
+        message: "Contains a marker that skips CI",
+      },
+    );
 
 /** What the API asks GitHub to publish. Checked again here: this is the last stop before GitHub. */
 export const PublishInputSchema = z
@@ -15,10 +40,10 @@ export const PublishInputSchema = z
     /** The reviewed commit. The change is built on it, never on the branch's head. */
     baseSha: Sha,
     branch: z.string().regex(new RegExp(`^${FIX_BRANCH_PREFIX}fix-[A-Za-z0-9_-]{1,64}$`)),
-    files: ChangeSetSchema.shape.files,
-    commitMessage: z.string().min(1).max(500),
-    title: z.string().min(1).max(256),
-    body: z.string().max(10_000),
+    files: ChangeFilesSchema,
+    commitMessage: serverText(500).min(1),
+    title: serverText(256).min(1),
+    body: serverText(10_000),
   })
   .strict();
 export type PublishInput = z.infer<typeof PublishInputSchema> & { files: ChangeFile[] };

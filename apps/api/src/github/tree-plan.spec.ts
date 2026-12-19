@@ -86,6 +86,16 @@ describe("planTreeChanges", () => {
     ["a new file that differs only in case", [file("readme.md", "create")], "collision"],
     ["a new file below a directory of another case", [file("SRC/x.ts", "create")], "collision"],
     ["a case clash one level down", [file("src/dir/x.ts", "create")], "collision"],
+    [
+      "two new paths that differ only in case",
+      [file("fresh/a.ts", "create"), file("Fresh/b.ts", "create")],
+      "collision",
+    ],
+    [
+      "two new files that differ only in case",
+      [file("src/x.ts", "create"), file("src/X.ts", "create")],
+      "collision",
+    ],
     ["a directory too big to list", [file("big/x.ts", "create")], "truncated"],
   ] as const)("refuses %s", async (_name, files, problem) => {
     expect(await problemOf([...files])).toBe(problem);

@@ -49,7 +49,9 @@ export type GitHubFailure =
   /** The branch exists already. Nothing is written to an existing branch. */
   | "branch_exists"
   /** GitHub won't open a draft pull request here. We never open a normal one instead. */
-  | "draft_unsupported";
+  | "draft_unsupported"
+  /** GitHub opened a pull request that isn't a draft. It exists: the number says which. */
+  | "not_draft";
 
 /**
  * The only error this client throws. It never carries Octokit's error, which holds the request
@@ -60,6 +62,8 @@ export class GitHubError extends Error {
     readonly failure: GitHubFailure,
     /** GitHub's HTTP status, when there was a response. */
     readonly status?: number,
+    /** For `not_draft`: the pull request that now exists and needs a human. */
+    readonly pullRequestNumber?: number,
   ) {
     super(`GitHub request failed: ${failure}${status === undefined ? "" : ` (${status})`}`);
     this.name = "GitHubError";
@@ -438,6 +442,12 @@ export class GitHubAppClient {
         const { data } = await this.request("GET /repos/{owner}/{repo}/git/trees/{tree_sha}", {
           ...where,
           tree_sha: sha,
+        }).catch((err: unknown) => {
+          // A directory too big for one answer is a refused change, not an outage.
+          if (err instanceof Error && /too large/.test(err.message)) {
+            throw new TreePlanError("truncated", sha);
+          }
+          throw err;
         });
         const parsed = TreeSchema.parse(data);
         const tree = { sha: parsed.sha, truncated: parsed.truncated, entries: parsed.tree };
@@ -497,7 +507,12 @@ export class GitHubAppClient {
         if (statusOf(err) === 422) throw new GitHubError("branch_exists", 422);
         throw err;
       }
-      await onPushed?.({ branch, commitSha });
+      try {
+        await onPushed?.({ branch, commitSha });
+      } catch {
+        // The branch exists. The caller records it from the result as well.
+        this.logger.warn("Recording the pushed branch failed");
+      }
 
       let pull: z.infer<typeof PullSchema>;
       try {
@@ -519,7 +534,7 @@ export class GitHubAppClient {
       // A pull request that isn't a draft would be open to a merge click. Never accept one.
       if (!pull.draft || pull.head.ref !== branch) {
         this.logger.error(`GitHub opened pull request #${pull.number} that isn't a draft`);
-        throw new GitHubError("mismatch");
+        throw new GitHubError("not_draft", undefined, pull.number);
       }
       return { branch, commitSha, pullRequestNumber: pull.number, pullRequestUrl: pull.html_url };
     } catch (err) {

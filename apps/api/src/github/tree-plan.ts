@@ -60,7 +60,19 @@ export async function planTreeChanges(
   read: TreeReader,
 ): Promise<PlannedChange[]> {
   const planned: PlannedChange[] = [];
+  // Names this change set adds, by directory: two of them may not differ only in case.
+  const added = new Map<string, string>();
   for (const file of files) {
+    const parts = file.path.split("/");
+    for (let i = 0; i < parts.length; i++) {
+      const parent = fold(parts.slice(0, i).join("/"));
+      const key = `${parent}/${fold(parts[i] as string)}`;
+      const spelled = parts.slice(0, i + 1).join("/");
+      const earlier = added.get(key);
+      if (earlier !== undefined && earlier !== spelled)
+        throw new TreePlanError("collision", file.path);
+      added.set(key, spelled);
+    }
     const names = file.path.split("/");
     const leaf = names.pop() as string;
     // Null once a directory doesn't exist: nothing below it does.

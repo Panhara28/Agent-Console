@@ -249,9 +249,26 @@ describe("GitHubAppClient.publishChange", () => {
           head: { ref: "agent-console/fix-r1" },
         }),
     });
-    expect(
-      (await failureOf(client.publishChange(input([file("src/a.ts", "modify")])))).failure,
-    ).toBe("mismatch");
+    const err = await failureOf(client.publishChange(input([file("src/a.ts", "modify")])));
+    expect(err).toMatchObject({ failure: "not_draft", pullRequestNumber: 5 });
+  });
+
+  it("keeps going when recording the pushed branch fails", async () => {
+    const { client } = setup();
+    const result = await client.publishChange(input([file("src/a.ts", "modify")]), async () => {
+      throw new Error("database down");
+    });
+    expect(result.pullRequestNumber).toBe(5);
+  });
+
+  it("refuses a directory too big for one answer as a refused change", async () => {
+    const { calls, client } = setup({
+      [`GET /repos/octo/hello/git/trees/${h(11)}`]: () =>
+        new Response("x".repeat(1024 * 1024 + 1), { status: 200 }),
+    });
+    const err = await failureOf(client.publishChange(input([file("src/a.ts", "modify")])));
+    expect(err.failure).toBe("change_refused");
+    expect(writes(calls)).toEqual([]);
   });
 
   it.each([
@@ -316,6 +333,18 @@ describe("GitHubAppClient.publishChange", () => {
     ["a path that leaves the repository", { files: [file("../x", "create")] }],
     ["a commit that isn't a full sha", { baseSha: "abc123" }],
     ["no files", { files: [] }],
+    ["a path twice", { files: [file("src/a.ts", "modify"), file("SRC/A.ts", "delete")] }],
+    ["a CI skip marker", { commitMessage: "Fix it [skip ci]" }],
+    ["a CI skip marker in the title", { title: "Fix [CI SKIP]" }],
+    ["a direction character", { body: "a\u202eb" }],
+    [
+      "more than a megabyte",
+      {
+        files: ["a", "b", "c", "d", "e"].map((n) =>
+          file(`${n}.txt`, "create", "x".repeat(250_000)),
+        ),
+      },
+    ],
   ])("refuses %s without calling GitHub", async (_name, over) => {
     const { calls, client } = setup();
     await expect(
