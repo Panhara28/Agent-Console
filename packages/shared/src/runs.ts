@@ -58,6 +58,8 @@ export const RunSchema = z
   .object({
     id: z.string(),
     repositoryId: z.string(),
+    /** From our own database, for display and links. */
+    repository: z.object({ owner: z.string(), name: z.string() }).strict(),
     startedById: z.string(),
     type: RunTypeSchema,
     status: RunStatusSchema,

@@ -43,6 +43,7 @@ import { lockUser } from "../users/admin-lock";
 const RUN_SELECT = {
   id: true,
   repositoryId: true,
+  repository: { select: { owner: true, name: true } },
   startedById: true,
   type: true,
   status: true,

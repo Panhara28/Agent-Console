@@ -4,6 +4,15 @@ export const ROLES = ["viewer", "operator", "approver", "admin"] as const;
 export const RoleSchema = z.enum(ROLES);
 export type Role = z.infer<typeof RoleSchema>;
 
+// The API enforces these; the web app uses them to disable what a role can't do.
+/** May start agent jobs. */
+export const OPERATOR_ROLES = ["operator", "approver", "admin"] as const satisfies readonly Role[];
+/** May approve, or accept a risk by ignoring a finding. */
+export const APPROVER_ROLES = ["approver", "admin"] as const satisfies readonly Role[];
+
+export const isOperatorRole = (role: Role) => (OPERATOR_ROLES as readonly Role[]).includes(role);
+export const isApproverRole = (role: Role) => (APPROVER_ROLES as readonly Role[]).includes(role);
+
 /**
  * The one email normalisation used everywhere an email identifies an account: storing it,
  * looking it up at login, and keying the login rate limiter. Using the same function for all

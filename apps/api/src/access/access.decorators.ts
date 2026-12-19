@@ -1,5 +1,12 @@
 import { SetMetadata } from "@nestjs/common";
-import type { AuditAction, Role } from "@agent-console/shared";
+import {
+  APPROVER_ROLES,
+  type AuditAction,
+  isApproverRole,
+  isOperatorRole,
+  OPERATOR_ROLES,
+  type Role,
+} from "@agent-console/shared";
 
 export const ACCESS_RULE = "access:rule";
 export const AUDITED_ACTION = "access:audited";
@@ -29,20 +36,7 @@ export const Roles = (...roles: [Role, ...Role[]]) =>
  */
 export const WorkerOnly = () => SetMetadata(ACCESS_RULE, { kind: "worker" } satisfies AccessRule);
 
-/** Roles allowed on operator routes: approvers and admins can do everything operators can. */
-export const OPERATOR_ROLES = ["operator", "approver", "admin"] as const satisfies readonly Role[];
-
-/** Roles that may approve, or accept a risk by ignoring a finding. */
-export const APPROVER_ROLES = ["approver", "admin"] as const satisfies readonly Role[];
-
-export function isApproverRole(role: Role): boolean {
-  return (APPROVER_ROLES as readonly Role[]).includes(role);
-}
-
-/** Whether a role may start reviews. */
-export function isOperatorRole(role: Role): boolean {
-  return (OPERATOR_ROLES as readonly Role[]).includes(role);
-}
+export { APPROVER_ROLES, isApproverRole, isOperatorRole, OPERATOR_ROLES };
 
 /** Marks a state-changing route and names the audit action it records. Checked by a route scan test. */
 export const Audited = (action: AuditAction) => SetMetadata(AUDITED_ACTION, action);

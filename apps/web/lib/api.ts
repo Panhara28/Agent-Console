@@ -6,6 +6,7 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code?: string,
     readonly retryAfterSeconds?: number,
+    readonly body?: unknown,
   ) {
     super(`API request failed with status ${status}`);
     this.name = "ApiError";
@@ -38,12 +39,14 @@ const SESSION_PATHS = ["/auth/login", "/auth/refresh", "/auth/logout"];
 const ErrorBodySchema = z.object({ code: z.string().optional() });
 
 async function toError(response: Response): Promise<ApiError> {
-  const body = ErrorBodySchema.safeParse(await response.json().catch(() => null));
+  const json: unknown = await response.json().catch(() => null);
+  const body = ErrorBodySchema.safeParse(json);
   const retryAfter = Number(response.headers.get("retry-after") ?? NaN);
   return new ApiError(
     response.status,
     body.success ? body.data.code : undefined,
     Number.isFinite(retryAfter) ? retryAfter : undefined,
+    json,
   );
 }
 
@@ -54,14 +57,22 @@ export interface ApiClientOptions {
 }
 
 export function createApiClient({ baseUrl, fetch: send, lock = browserLock }: ApiClientOptions) {
-  async function request(method: "GET" | "POST", path: string, body?: object): Promise<Response> {
+  async function request(
+    method: "GET" | "POST",
+    path: string,
+    body?: object,
+    extra: Record<string, string> = {},
+  ): Promise<Response> {
     const call = () =>
       (send ?? fetch)(`${baseUrl}${path}`, {
         method,
         credentials: "include",
         cache: "no-store",
         ...(body
-          ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
+          ? {
+              headers: { "Content-Type": "application/json", ...extra },
+              body: JSON.stringify(body),
+            }
           : {}),
       });
 
@@ -89,8 +100,12 @@ export function createApiClient({ baseUrl, fetch: send, lock = browserLock }: Ap
     async get<T>(path: string, schema: z.ZodType<T>): Promise<T> {
       return schema.parse(await (await request("GET", path)).json());
     },
-    async post(path: string, body: object = {}): Promise<Response> {
-      return request("POST", path, body);
+    async post(
+      path: string,
+      body: object = {},
+      headers?: Record<string, string>,
+    ): Promise<Response> {
+      return request("POST", path, body, headers);
     },
   };
 }

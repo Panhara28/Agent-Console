@@ -1,5 +1,6 @@
 // The e2e stack: the real API on a test database, one admin, and the built web app.
 import { execFileSync, spawn } from "node:child_process";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
@@ -14,9 +15,10 @@ function required(name) {
 }
 
 // The tests write users into the database, so refuse anything that isn't a test database.
-const database = new URL(required("DATABASE_URL")).pathname.slice(1);
-if (!database.endsWith("_test")) {
-  throw new Error(`Refusing to run web e2e tests against "${database}": it must end in _test`);
+const databaseUrl = new URL(required("DATABASE_URL"));
+const database = databaseUrl.pathname.slice(1);
+if (!database.endsWith("_test") || !["localhost", "127.0.0.1"].includes(databaseUrl.hostname)) {
+  throw new Error("Refusing to run web e2e tests: DATABASE_URL must be a local *_test database");
 }
 const redisUrl = required("REDIS_URL");
 // The run clears the login limits, so never point it at a Redis that others rely on.
@@ -32,6 +34,17 @@ const env = {
   API_PORT: apiUrl.port,
   WEB_ORIGIN: webUrl.origin,
   NEXT_PUBLIC_API_URL: apiUrl.origin,
+  // Agent jobs and the GitHub App are on, with throwaway values: fake-github.mjs answers every
+  // call to GitHub, and no worker runs.
+  WORKER_API_TOKEN: randomBytes(24).toString("hex"),
+  GITHUB_APP_ID: "12345",
+  GITHUB_APP_SLUG: "agent-console-e2e",
+  GITHUB_APP_PRIVATE_KEY_BASE64: Buffer.from(
+    generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({
+      type: "pkcs1",
+      format: "pem",
+    }),
+  ).toString("base64"),
 };
 
 execFileSync(
@@ -48,6 +61,16 @@ const limits = await redis.keys("rl:login:ip:*");
 if (limits.length > 0) await redis.del(...limits);
 await redis.quit();
 
+// Jobs that earlier runs left queued or unfinished would count against today's budgets.
+const { PrismaService } = createRequire(`${apiDir}/package.json`)(
+  "./dist/prisma/prisma.service.js",
+);
+const prisma = new PrismaService(env.DATABASE_URL);
+const leftOver = { status: "failed", finishedAt: new Date() };
+await prisma.job.updateMany({ data: { ...leftOver, costUsd: 0, costFinal: true } });
+await prisma.run.updateMany({ data: leftOver });
+await prisma.$disconnect();
+
 execFileSync("node", ["dist/cli/create-admin.js"], {
   cwd: apiDir,
   stdio: "inherit",
@@ -59,7 +82,11 @@ execFileSync("node", ["dist/cli/create-admin.js"], {
 });
 
 const children = [
-  spawn("node", ["dist/main.js"], { cwd: apiDir, stdio: "inherit", env }),
+  spawn("node", ["--import", `${web}/e2e/stack/fake-github.mjs`, "dist/main.js"], {
+    cwd: apiDir,
+    stdio: "inherit",
+    env,
+  }),
   spawn("pnpm", ["exec", "next", "start", "-H", webUrl.hostname, "-p", webUrl.port], {
     cwd: web,
     stdio: "inherit",
