@@ -297,10 +297,10 @@ export class JobsService {
       const content = JSON.stringify(changeSet.files);
       const stored = await tx.fixChange.findUnique({
         where: { runId: job.runId },
-        select: { content: true },
+        select: { content: true, summary: true },
       });
       if (stored) {
-        return stored.content === content
+        return stored.content === content && stored.summary === changeSet.summary
           ? ({ files: changeSet.files.length } satisfies ChangeSetResponse)
           : ("change_set_already_received" as const);
       }

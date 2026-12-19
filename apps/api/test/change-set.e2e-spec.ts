@@ -9,7 +9,7 @@ import {
 import request from "supertest";
 import { PrismaService } from "../src/prisma/prisma.service";
 import { FakeGitHub } from "./fake-github";
-import { asWorker, createTestApp, postJson, signedInUser } from "./helpers";
+import { asWorker, createTestApp, postJson, signedInUser, testConfig } from "./helpers";
 import { finding, startedJob, succeeded, usage } from "./jobs";
 
 const aPlan = { summary: "Use a parameterised query", text: "Change a.ts.", files: ["a.ts"] };
@@ -121,6 +121,10 @@ describe("receiving a change set (e2e)", () => {
     const { implementRunId, job } = await implementing();
     await send(job, aChange).expect(200);
     await send(job, aChange).expect(200);
+    // The same files with another summary is a different change set too.
+    expect((await send(job, { ...aChange, summary: "Another" }).expect(409)).body.code).toBe(
+      "change_set_already_received",
+    );
     const other = { ...aChange, summary: "Another" };
     const res = await send(job, { ...other, files: [aChange.files[0]] }).expect(409);
     expect(res.body.code).toBe("change_set_already_received");
@@ -179,6 +183,14 @@ describe("receiving a change set (e2e)", () => {
     }));
     await send(job, { summary: "big", files }).expect(200);
     expect(await prisma.fixChange.count({ where: { runId: implementRunId } })).toBe(1);
+    // Only JSON gets the larger limit.
+    const text = JSON.stringify({ leaseId: job.leaseId, changeSet: { summary: "s", files } });
+    await request(app.getHttpServer())
+      .post(`/internal/jobs/${job.jobId}/change-set`)
+      .set("Authorization", `Bearer ${testConfig().WORKER_API_TOKEN}`)
+      .set("Content-Type", "text/plain")
+      .send(text)
+      .expect((res) => expect(res.status).not.toBe(200));
     const huge = { leaseId: job.leaseId, changeSet: { summary: "x".repeat(2_100_000), files } };
     await asWorker(app, `/internal/jobs/${job.jobId}/change-set`, huge).expect(413);
     // Other routes keep the small limit.
