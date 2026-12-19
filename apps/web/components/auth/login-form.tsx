@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api, ApiError } from "@/lib/api";
+import { announceSession } from "@/lib/session";
 import { useHydrated } from "@/lib/use-hydrated";
 
 function message(error: unknown): string {
@@ -38,6 +39,7 @@ export function LoginForm() {
       const user = MeResponseSchema.parse(
         await (await api.post("/auth/login", request.data)).json(),
       );
+      announceSession("signed-in");
       loadPage(user.mustChangePassword ? "/change-password" : "/");
     } catch (failure) {
       setError(message(failure));

@@ -19,6 +19,10 @@ if (!database.endsWith("_test")) {
   throw new Error(`Refusing to run web e2e tests against "${database}": it must end in _test`);
 }
 const redisUrl = required("REDIS_URL");
+// The run clears the login limits, so never point it at a Redis that others rely on.
+if (!["localhost", "127.0.0.1"].includes(new URL(redisUrl).hostname)) {
+  throw new Error("Refusing to run web e2e tests against a Redis that isn't on this machine");
+}
 const apiUrl = new URL(required("E2E_API_URL"));
 const webUrl = new URL(required("E2E_WEB_URL"));
 

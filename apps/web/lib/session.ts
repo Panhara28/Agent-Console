@@ -16,22 +16,30 @@ export function useMe() {
   });
 }
 
+type SessionChange = "signed-in" | "signed-out";
+
+/** Tells the other tabs, which otherwise keep showing whoever was signed in before. */
+export function announceSession(change: SessionChange): void {
+  const channel = new BroadcastChannel(CHANNEL);
+  channel.postMessage(change);
+  channel.close();
+}
+
 /**
  * Signs out here and in every other tab. Pages are loaded afresh rather than navigated to, so
  * nothing fetched for this user stays in memory.
  */
 export async function signOut(): Promise<void> {
   await api.post("/auth/logout");
-  const channel = new BroadcastChannel(CHANNEL);
-  channel.postMessage("signed-out");
-  channel.close();
+  announceSession("signed-out");
   loadPage("/login");
 }
 
-export function useSignOutFromOtherTabs(): void {
+export function useSessionChangesFromOtherTabs(): void {
   useEffect(() => {
     const channel = new BroadcastChannel(CHANNEL);
-    channel.onmessage = () => loadPage("/login");
+    channel.onmessage = ({ data }: MessageEvent<SessionChange>) =>
+      loadPage(data === "signed-out" ? "/login" : "/");
     return () => channel.close();
   }, []);
 }

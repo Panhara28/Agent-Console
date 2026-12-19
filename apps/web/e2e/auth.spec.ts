@@ -50,6 +50,20 @@ test("signing out in one tab signs out the other", async ({ context }) => {
   await expect(second).toHaveURL("/login");
 });
 
+test("signing in as someone else replaces the identity in other tabs", async ({ context }) => {
+  const first = await context.newPage();
+  await signIn(first, admin());
+  await expect(first.getByRole("heading", overview)).toBeVisible();
+
+  const other = await newUser("viewer");
+  const second = await context.newPage();
+  await signIn(second, other);
+  await expect(second).toHaveURL("/change-password");
+
+  // The first tab reloads, and now belongs to the new user, who must change their password.
+  await expect(first).toHaveURL("/change-password");
+});
+
 test("an expired access cookie is refreshed without signing the user out", async ({
   page,
   context,

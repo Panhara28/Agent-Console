@@ -86,6 +86,18 @@ jobs:
       mysql:
         image: mysql:8.4
         env:
+          MYSQL_ROOT_PASSWORD: test
+          MYSQL_DATABASE: agent_console_test
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -ptest"
+          --health-interval=5s --health-timeout=3s --health-retries=20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd="redis-cli ping" --health-interval=5s --health-timeout=3s --health-retries=20
+    env:
       DATABASE_URL: mysql://root:test@127.0.0.1:3306/agent_console_test
       REDIS_URL: redis://127.0.0.1:6379
     steps:

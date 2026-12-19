@@ -5,7 +5,7 @@ import type { MeResponse } from "@agent-console/shared";
 import { createContext, useContext, useEffect, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api";
-import { useMe, useSignOutFromOtherTabs } from "@/lib/session";
+import { useMe, useSessionChangesFromOtherTabs } from "@/lib/session";
 
 const UserContext = createContext<MeResponse | null>(null);
 
@@ -18,7 +18,7 @@ export function useUser(): MeResponse {
 /** Shows its pages to signed-in users only. The API enforces access; this only routes. */
 export function AuthGate({ children }: Readonly<{ children: ReactNode }>) {
   const { data, error, refetch } = useMe();
-  useSignOutFromOtherTabs();
+  useSessionChangesFromOtherTabs();
 
   const signedOut = error instanceof ApiError && error.status === 401;
   const mustChange = data?.mustChangePassword === true;
