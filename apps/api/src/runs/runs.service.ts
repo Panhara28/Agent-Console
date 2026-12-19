@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   ConflictException,
   ForbiddenException,
@@ -228,7 +229,10 @@ export class RunsService {
         await this.lockApprover(tx, userId, repositoryId);
         await tx.$queryRaw`SELECT id FROM \`BudgetLock\` WHERE id = 1 FOR UPDATE`;
         await this.usableRepository(tx, repositoryId);
-        const { plan, requestedById, commitSha } = await this.waitingPlan(tx, planRunId);
+        const { plan, planSha256, requestedById, commitSha } = await this.waitingPlan(
+          tx,
+          planRunId,
+        );
         const selfApproved = requestedById === userId;
         if (selfApproved && this.config.APPROVAL_SEPARATION_OF_DUTIES) {
           throw conflictWithCode(
@@ -273,6 +277,8 @@ export class RunsService {
             metadata: {
               findingId: plan.findingId,
               implementRunId: run.id,
+              planSha256,
+              ...(body.comment ? { comment: body.comment } : {}),
               ...(selfApproved ? { selfApproved: true } : {}),
             },
             ...client,
@@ -296,7 +302,7 @@ export class RunsService {
     await retryOnWriteConflict(() =>
       this.prisma.$transaction(async (tx) => {
         await this.lockApprover(tx, userId, repositoryId);
-        const { plan } = await this.waitingPlan(tx, planRunId);
+        const { plan, planSha256 } = await this.waitingPlan(tx, planRunId);
         const moved = await tx.fixPlan.updateMany({
           where: { id: plan.id, status: "awaiting_approval" },
           data: { status: "rejected" },
@@ -317,7 +323,7 @@ export class RunsService {
             actor: { type: "user", id: userId },
             action: "fix_plan.rejected",
             target: { type: "run", id: planRunId },
-            metadata: { findingId: plan.findingId },
+            metadata: { findingId: plan.findingId, planSha256, reason: body.reason },
             ...client,
           },
           tx,
@@ -349,16 +355,27 @@ export class RunsService {
         id: true,
         findingId: true,
         status: true,
+        summary: true,
+        text: true,
+        files: true,
         createdAt: true,
+        finding: { select: { status: true } },
         run: { select: { startedById: true, commitSha: true } },
       },
     });
     if (!plan) throw new NotFoundException("Plan not found");
     const expired = plan.createdAt.getTime() <= Date.now() - FIX_PLAN_TTL_MS;
     if (plan.status !== "awaiting_approval" || expired) throw notAwaiting();
+    if (plan.finding.status !== "fixing") throw notAwaiting();
     if (plan.run.commitSha === null) throw new ConflictException("The reviewed commit isn't known");
+    // What the decider is deciding on, for the audit log.
+    const { summary, text, files } = plan;
+    const planSha256 = createHash("sha256")
+      .update(JSON.stringify({ summary, text, files }))
+      .digest("hex");
     return {
       plan,
+      planSha256,
       requestedById: plan.run.startedById,
       commitSha: plan.run.commitSha,
     };

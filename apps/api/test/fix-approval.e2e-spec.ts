@@ -118,6 +118,10 @@ describe.each([
     });
     expect(audit.metadata).toMatchObject({ implementRunId: implement.id });
     expect(audit.metadata).not.toHaveProperty("selfApproved");
+    expect(audit.metadata).toMatchObject({
+      planSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+      comment: "Looks right",
+    });
     // The same plan can't be approved, or rejected, again.
     const again = await decide(planRunId, "approve", approver.cookie).expect(409);
     expect(again.body.code).toBe(PLAN_NOT_AWAITING);
