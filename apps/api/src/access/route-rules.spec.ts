@@ -80,6 +80,7 @@ describe("route access conventions", () => {
     expect(
       skipping.map((r) => [r.route, r.path, r.verifiesWebhookSignature, r.rule?.kind]).sort(),
     ).toEqual([
+      ["InternalJobsController.changeSet", "/internal/jobs/:id/change-set", false, "worker"],
       ["InternalJobsController.events", "/internal/jobs/:id/events", false, "worker"],
       ["InternalJobsController.sourceToken", "/internal/jobs/:id/source-token", false, "worker"],
       ["InternalJobsController.start", "/internal/jobs/:id/start", false, "worker"],

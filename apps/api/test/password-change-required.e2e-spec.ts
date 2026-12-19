@@ -138,7 +138,7 @@ describe("sessions with a pending password change (e2e)", () => {
 
   it("the worker's routes refuse every session, flagged or not", async () => {
     const workerRoutes = routes.filter((r) => r.rule?.kind === "worker");
-    expect(workerRoutes).toHaveLength(3);
+    expect(workerRoutes).toHaveLength(4);
     for (const mustChangePassword of [true, false]) {
       const { cookie } = await signedInUser(prisma, "admin", { mustChangePassword });
       for (const route of workerRoutes) expect((await call(route, cookie)).status).toBe(401);

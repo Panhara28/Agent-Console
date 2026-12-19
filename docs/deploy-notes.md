@@ -157,6 +157,8 @@ UPDATE `Job` SET `type` = 'security_review' WHERE `type` = 'explain_finding';
 
 **Fix flow, part 4 (5a-4).** The API's GitHub client can publish an approved change (blobs, tree, commit, a new `agent-console/fix-*` branch, a draft PR) with a one-repository write token, and its fetch refuses every other GitHub write (merge, ref update or delete, auto-merge, comments, reviews). Nothing calls it yet (5a-5), and no GitHub App permission changes: the App already has `contents: write` and `pull_requests: write`. No migration and no setting. Rolling back needs nothing.
 
+**Fix flow, part 5 (5a-5a).** The API takes a change set from an `implement_fix` job on `POST /internal/jobs/:id/change-set` (JSON up to 2 MB on this one route; other routes keep 100 KB, and the reverse proxy must allow 2 MB there and keep blocking `/internal/`). It is kept in `FixChange` until it is published (5a-5b). No migration and no setting. Until 5a-5b, an implement run that succeeds leaves its finding in `fixing`: deploy 5a-5b before the worker step 5b-2.
+
 **Configuration.** Leave `WORKER_API_TOKEN` empty until the sandbox is approved (PR 3e): empty turns agent jobs off. Later, generate it with `openssl rand -hex 32` and give it only to `api` and `worker`. The API accepts one value at a time, so a change interrupts running jobs: wait until none is running.
 
 The worker also needs `WORKER_API_URL`, the API's origin on the private network (`http://api:4000` in Compose), `REDIS_URL` with its own restricted Redis user, and `NODE_ENV=production`. Give it nothing else: with jobs on, it refuses to start if its environment has a database, GitHub App, webhook or Anthropic secret. Today every service shares one environment file, so split it first (see `docs/follow-ups.md`).

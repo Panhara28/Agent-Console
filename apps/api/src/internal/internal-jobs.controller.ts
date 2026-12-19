@@ -1,5 +1,8 @@
 import { Body, Controller, HttpCode, HttpStatus, Param, Post, Req, Res } from "@nestjs/common";
 import {
+  type ChangeSetRequest,
+  ChangeSetRequestSchema,
+  type ChangeSetResponse,
   EmptyBodySchema,
   type JobEventsRequest,
   JobEventsRequestSchema,
@@ -60,5 +63,19 @@ export class InternalJobsController {
     @Req() req: HttpRequest,
   ): Promise<JobEventsResponse> {
     return this.jobs.recordEvents(id, body, clientInfo(req));
+  }
+
+  /** What an implement_fix job built. Up to CHANGE_SET_BODY_LIMIT; see configureApp. */
+  @WorkerOnly()
+  @SkipCsrf()
+  @Audited("fix.change_received")
+  @Post(":id/change-set")
+  @HttpCode(HttpStatus.OK)
+  changeSet(
+    @Param("id", new ZodValidationPipe(JobIdParamSchema)) id: string,
+    @Body(new ZodValidationPipe(ChangeSetRequestSchema)) body: ChangeSetRequest,
+    @Req() req: HttpRequest,
+  ): Promise<ChangeSetResponse> {
+    return this.jobs.recordChangeSet(id, body, clientInfo(req));
   }
 }

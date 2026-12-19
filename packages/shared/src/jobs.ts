@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { IdSchema } from "./ids";
 import { AgentFindingSchema, ExplanationResultSchema } from "./findings";
-import { FixPlanResultSchema } from "./fixes";
+import { ChangeSetSchema, FixPlanResultSchema } from "./fixes";
 import { RunStageSchema, RunTypeSchema, WorkerFailureReasonSchema } from "./runs";
 import { untrustedText } from "./text";
 
@@ -188,5 +188,17 @@ export const JobConflictCodeSchema = z.enum([
   "job_events_gap",
   "source_token_already_issued",
   "source_unavailable",
+  /** A change set for a run whose plan isn't approved for it. */
+  "not_approved",
+  "change_set_already_received",
 ]);
 export type JobConflictCode = z.infer<typeof JobConflictCodeSchema>;
+
+/** POST /internal/jobs/:id/change-set: what an implement_fix job built. The API checks it again. */
+export const ChangeSetRequestSchema = z
+  .object({ leaseId: IdSchema, changeSet: ChangeSetSchema })
+  .strict();
+export type ChangeSetRequest = z.infer<typeof ChangeSetRequestSchema>;
+
+export const ChangeSetResponseSchema = z.object({ files: z.number().int() }).strict();
+export type ChangeSetResponse = z.infer<typeof ChangeSetResponseSchema>;

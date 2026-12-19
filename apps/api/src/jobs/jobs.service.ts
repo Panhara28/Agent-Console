@@ -9,6 +9,8 @@ import {
 import {
   type AgentFinding,
   AgentFindingSchema,
+  type ChangeSetRequest,
+  type ChangeSetResponse,
   type ExplanationResult,
   type FixPlanResult,
   type FailureReason,
@@ -43,6 +45,8 @@ const CONFLICT_MESSAGES: Record<JobConflictCode, string> = {
   job_events_gap: "Earlier events are missing",
   source_token_already_issued: "The job's source token was already issued",
   source_unavailable: "The repository's source isn't available",
+  not_approved: "The plan isn't approved for this run",
+  change_set_already_received: "A different change set was already received",
 };
 
 function conflict(code: JobConflictCode): ConflictException {
@@ -259,6 +263,79 @@ export class JobsService {
       name: source.name,
       commitSha: source.commitSha,
     };
+  }
+
+  /**
+   * Keeps what an implement_fix job built until it is published. Only for a run that an approver
+   * approved: the plan, the approval and the run are checked here in the database, whatever the
+   * worker believes. The same change set sent again is accepted; a different one is not.
+   */
+  async recordChangeSet(
+    jobId: string,
+    { leaseId, changeSet }: ChangeSetRequest,
+    client: ClientInfo,
+  ): Promise<ChangeSetResponse> {
+    const outcome = await this.withJob(jobId, async (tx, job) => {
+      const problem = await this.leaseProblem(tx, job, leaseId, new Date());
+      if (problem) return problem;
+      if (job.type !== "implement_fix") {
+        throw new BadRequestException("This run takes no change set");
+      }
+      const plan = await tx.fixPlan.findFirst({
+        where: { implementRunId: job.runId, status: "approved" },
+        select: { runId: true },
+      });
+      const approval = plan
+        ? await tx.approval.findUnique({
+            where: { runId_stage: { runId: plan.runId, stage: "plan" } },
+            select: { decision: true },
+          })
+        : null;
+      const baseSha = job.run.commitSha;
+      if (approval?.decision !== "approved" || baseSha === null) return "not_approved" as const;
+
+      const content = JSON.stringify(changeSet.files);
+      const stored = await tx.fixChange.findUnique({
+        where: { runId: job.runId },
+        select: { content: true, summary: true },
+      });
+      if (stored) {
+        return stored.content === content && stored.summary === changeSet.summary
+          ? ({ files: changeSet.files.length } satisfies ChangeSetResponse)
+          : ("change_set_already_received" as const);
+      }
+      await tx.fixChange.create({
+        data: {
+          runId: job.runId,
+          jobId: job.id,
+          baseSha,
+          branch: `agent-console/fix-${job.runId}`,
+          summary: changeSet.summary,
+          // What a person may be shown without the text of the files.
+          files: changeSet.files.map(({ path, action, mode, content: text }) => ({
+            path,
+            action,
+            mode,
+            bytes: text === undefined ? 0 : Buffer.byteLength(text, "utf8"),
+          })),
+          content,
+        },
+        select: { id: true },
+      });
+      await this.audit.record(
+        {
+          actor: { type: "agent", id: job.id },
+          action: "fix.change_received",
+          target: { type: "run", id: job.runId },
+          metadata: { jobId: job.id, files: changeSet.files.length },
+          ...client,
+        },
+        tx,
+      );
+      return { files: changeSet.files.length } satisfies ChangeSetResponse;
+    });
+    if (typeof outcome === "string") throw conflict(outcome);
+    return outcome;
   }
 
   /** Stores new events once, in order, and renews the lease. Findings count only on success. */
@@ -504,8 +581,11 @@ export class JobsService {
         });
       }
     } else if (outcome.status === "succeeded" && job.type === "implement_fix") {
-      // Carrying out a plan is not built yet: nothing may count it as done.
-      outcome = { status: "failed", reason: "invalid_output", usage: outcome.usage };
+      // A success without a stored change set has nothing to publish.
+      const stored = await tx.fixChange.count({ where: { runId: job.runId, jobId: job.id } });
+      if (stored !== 1) {
+        outcome = { status: "failed", reason: "invalid_output", usage: outcome.usage };
+      }
     } else if (outcome.status === "succeeded") {
       const findings = await this.reportedFindings(tx, job.id);
       if (findings === null) {
