@@ -15,6 +15,20 @@ export const EXPLAIN_LIMITS: JobLimits = {
   timeLimitSeconds: 10 * 60,
 };
 
+/** What writing a plan may use (docs/plans/phase-5.md). */
+export const PLAN_FIX_LIMITS: JobLimits = {
+  maxTurns: 30,
+  maxCostUsd: 2,
+  timeLimitSeconds: 15 * 60,
+};
+
+/** What carrying out an approved plan may use: the broker's maximums. */
+export const IMPLEMENT_FIX_LIMITS: JobLimits = {
+  maxTurns: 60,
+  maxCostUsd: 5,
+  timeLimitSeconds: 30 * 60,
+};
+
 /** A worker that reports nothing for this long has lost its job. */
 export const LEASE_MS = 2 * 60_000;
 /** Added to the time limit, so a worker that stops an agent on time can still report it. */

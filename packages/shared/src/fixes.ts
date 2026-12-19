@@ -38,7 +38,7 @@ const ChangePathSchema = z.string().superRefine((path, context) => {
 // characters. Line breaks and tabs are fine.
 const HIDING =
   // eslint-disable-next-line no-control-regex -- the point is to refuse control characters
-  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u200b\u2028\u2029\u2060-\u2064\ufeff]/u;
 const planText = (max: number) =>
   untrustedText(max).refine((text) => !HIDING.test(text), "has a control or direction character");
 
@@ -203,3 +203,26 @@ export const RejectPlanRequestSchema = z
   })
   .strict();
 export type RejectPlanRequest = z.infer<typeof RejectPlanRequestSchema>;
+
+/** GET /runs/:id/fix, for a plan_fix or an implement_fix run. Every text is untrusted. */
+export const RunFixResponseSchema = z
+  .object({
+    findingId: z.string(),
+    /** The plan_fix run: this run, or the one that this implement_fix run carries out. */
+    planRunId: z.string(),
+    /** Null until the plan_fix job has succeeded. */
+    plan: z
+      .object({
+        status: FixPlanStatusSchema,
+        summary: z.string(),
+        text: z.string(),
+        files: z.array(z.string()),
+        createdAt: z.string(),
+      })
+      .strict()
+      .nullable(),
+    /** Set once the plan is approved. */
+    implementRunId: z.string().nullable(),
+  })
+  .strict();
+export type RunFixResponse = z.infer<typeof RunFixResponseSchema>;

@@ -19,6 +19,7 @@ import {
   LastEventIdSchema,
   RepositoryIdParamSchema,
   type Run,
+  type RunFixResponse,
   RunIdParamSchema,
   type RunListQuery,
   RunListQuerySchema,
@@ -80,6 +81,29 @@ export class RunsController {
     const { status, body } = await this.runs.startExplanation(id, userId, key, clientInfo(req));
     res.status(status);
     return body;
+  }
+
+  /** 202: the plan is queued. Send the same Idempotency-Key when retrying. */
+  @Roles(...OPERATOR_ROLES)
+  @Audited("run.requested")
+  @Post("findings/:id/fix")
+  async fix(
+    @Param("id", new ZodValidationPipe(FindingIdParamSchema)) id: string,
+    @Body(new ZodValidationPipe(EmptyBodySchema)) _body: Record<string, never>,
+    @RequiredIdempotencyKey() key: string,
+    @Req() req: HttpRequest,
+    @Res({ passthrough: true }) res: HttpResponse,
+  ): Promise<Run> {
+    const { userId } = requireAuth(req);
+    const { status, body } = await this.runs.startFix(id, userId, key, clientInfo(req));
+    res.status(status);
+    return body;
+  }
+
+  @Authenticated()
+  @Get("runs/:id/fix")
+  fixOf(@Param("id", new ZodValidationPipe(RunIdParamSchema)) id: string): Promise<RunFixResponse> {
+    return this.runs.fix(id);
   }
 
   @Authenticated()

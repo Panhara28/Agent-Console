@@ -10,12 +10,16 @@ import {
 } from "@nestjs/common";
 import {
   EXPLANATION_ALREADY_ACTIVE,
+  FINDING_NOT_OPEN,
+  FIX_ALREADY_ACTIVE,
   type FindingListQuery,
   type FindingPage,
   type JobLimits,
   REVIEW_ALREADY_ACTIVE,
   REVIEW_LIMIT_REACHED,
   type Run,
+  type RunFixResponse,
+  RunFixResponseSchema,
   type RunListQuery,
   type RunPage,
   RunPageSchema,
@@ -37,6 +41,7 @@ import {
   EXPLAIN_LIMITS,
   MAX_ACTIVE_REVIEWS_PER_USER,
   MAX_REVIEWS_PER_USER_PER_HOUR,
+  PLAN_FIX_LIMITS,
   SECURITY_REVIEW_LIMITS,
 } from "../jobs/job-policy";
 import { DAILY_BUDGETS, spentToday } from "../jobs/budgets";
@@ -127,6 +132,64 @@ export class RunsService {
       },
       (tx) => this.createExplanation(tx, findingId, userId, client),
     );
+  }
+
+  /** Queues a plan for fixing a finding, reading the commit that was reviewed. */
+  async startFix(
+    findingId: string,
+    userId: string,
+    key: string,
+    client: ClientInfo,
+  ): Promise<IdempotentResponse<Run>> {
+    return this.queue(
+      { route: "/findings/:id/fix", id: findingId, userId, key },
+      () => this.repositoryOfFinding(findingId),
+      (tx) => this.createFixPlan(tx, findingId, userId, client),
+    );
+  }
+
+  /** A finding never moves to another repository, so this can be read before the locks. */
+  private async repositoryOfFinding(findingId: string): Promise<string> {
+    const finding = await this.prisma.finding.findUnique({
+      where: { id: findingId },
+      select: { repositoryId: true },
+    });
+    if (!finding) throw new NotFoundException("Finding not found");
+    return finding.repositoryId;
+  }
+
+  /** The plan, and the run that carries it out, of a fix run. */
+  async fix(runId: string): Promise<RunFixResponse> {
+    const run = await this.prisma.run.findUnique({
+      where: { id: runId },
+      select: {
+        id: true,
+        type: true,
+        findingId: true,
+        fixPlan: true,
+        implementsPlan: { select: { runId: true, implementRunId: true } },
+      },
+    });
+    const plan = run?.type === "implement_fix" ? null : (run?.fixPlan ?? null);
+    const planRunId = run?.type === "plan_fix" ? run.id : (run?.implementsPlan?.runId ?? null);
+    if (!run || !run.findingId || !planRunId) throw new NotFoundException("Run isn't a fix");
+    const row =
+      plan ??
+      (run.type === "implement_fix"
+        ? await this.prisma.fixPlan.findUnique({ where: { runId: planRunId } })
+        : null);
+    return RunFixResponseSchema.parse({
+      findingId: run.findingId,
+      planRunId,
+      plan: row && {
+        status: row.status,
+        summary: row.summary,
+        text: row.text,
+        files: row.files,
+        createdAt: row.createdAt.toISOString(),
+      },
+      implementRunId: row?.implementRunId ?? null,
+    });
   }
 
   private async queue(
@@ -244,7 +307,8 @@ export class RunsService {
     if (finding.run.commitSha === null) {
       throw new ConflictException("The reviewed commit isn't known");
     }
-    if ((await tx.run.count({ where: { findingId, ...ACTIVE } })) > 0) {
+    const explaining = { findingId, type: "explain_finding", ...ACTIVE } as const;
+    if ((await tx.run.count({ where: explaining })) > 0) {
       throw new ConflictException({
         statusCode: 409,
         error: "Conflict",
@@ -259,6 +323,60 @@ export class RunsService {
       findingId,
       commitSha: finding.run.commitSha,
     });
+  }
+
+  private async createFixPlan(
+    tx: Prisma.TransactionClient,
+    findingId: string,
+    userId: string,
+    client: ClientInfo,
+  ): Promise<{ run: Run; jobId: string }> {
+    const finding = await tx.finding.findUniqueOrThrow({
+      where: { id: findingId },
+      select: { repositoryId: true, status: true, run: { select: { commitSha: true } } },
+    });
+    await this.usableRepository(tx, finding.repositoryId);
+    if (finding.status !== "open") {
+      throw conflictWithCode("Only an open finding can be fixed", FINDING_NOT_OPEN);
+    }
+    if (finding.run.commitSha === null) {
+      throw new ConflictException("The reviewed commit isn't known");
+    }
+    const fixing: Prisma.RunWhereInput = {
+      findingId,
+      type: { in: ["plan_fix", "implement_fix"] },
+      ...ACTIVE,
+    };
+    const waiting = await tx.fixPlan.count({ where: { findingId, status: "awaiting_approval" } });
+    if (waiting > 0 || (await tx.run.count({ where: fixing })) > 0) {
+      throw conflictWithCode("This finding already has a fix in progress", FIX_ALREADY_ACTIVE);
+    }
+    // Two clicks at once: only one finds the finding open.
+    const moved = await tx.finding.updateMany({
+      where: { id: findingId, status: "open" },
+      data: { status: "fixing" },
+    });
+    if (moved.count !== 1) {
+      throw conflictWithCode("Only an open finding can be fixed", FINDING_NOT_OPEN);
+    }
+    const created = await this.createRun(tx, userId, client, {
+      repositoryId: finding.repositoryId,
+      type: "plan_fix",
+      limits: PLAN_FIX_LIMITS,
+      findingId,
+      commitSha: finding.run.commitSha,
+    });
+    await this.audit.record(
+      {
+        actor: { type: "user", id: userId },
+        action: "finding.status_changed",
+        target: { type: "finding", id: findingId },
+        metadata: { from: "open", to: "fixing", runId: created.run.id },
+        ...client,
+      },
+      tx,
+    );
+    return created;
   }
 
   private async usableRepository(tx: Prisma.TransactionClient, id: string): Promise<void> {
@@ -315,7 +433,7 @@ export class RunsService {
         findingId,
         commitSha: input.commitSha,
         // The pipeline has no stage of its own for an explanation.
-        stage: "security_review",
+        stage: type === "plan_fix" ? "plan" : "security_review",
       },
       select: { id: true },
     });
@@ -336,4 +454,8 @@ export class RunsService {
     const row = await tx.run.findUniqueOrThrow({ where: { id: runId }, select: RUN_SELECT });
     return { run: toRun(row), jobId };
   }
+}
+
+function conflictWithCode(message: string, code: string): ConflictException {
+  return new ConflictException({ statusCode: 409, error: "Conflict", message, code });
 }

@@ -43,7 +43,7 @@ export class FindingsService {
         select: { runId: true, exploitable: true, text: true, createdAt: true },
       }),
       this.prisma.run.findFirst({
-        where: { findingId },
+        where: { findingId, type: "explain_finding" },
         orderBy: { id: "desc" },
         select: { id: true, status: true },
       }),
