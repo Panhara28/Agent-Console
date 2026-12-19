@@ -19,6 +19,8 @@ import { formatDateTime } from "@/lib/format";
 import { search } from "@/lib/search";
 import { useUsers } from "@/lib/use-users";
 
+const MAX_USER_PAGES = 20;
+
 export function AuditLog() {
   const query = useInfiniteQuery({
     queryKey: ["audit-logs"],
@@ -28,12 +30,14 @@ export function AuditLog() {
     getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
   const entries = query.data?.pages.flatMap((page) => page.items) ?? [];
-  // Every page of users, so that each actor shows by email. A team's accounts are few.
+  // Every page of users, so that each actor shows by email. A team's accounts are few; the cap
+  // only keeps a faulty cursor from making requests without end.
   const accounts = useUsers();
   const { hasNextPage, isFetching, isError, fetchNextPage } = accounts;
+  const loaded = accounts.data?.pages.length ?? 0;
   useEffect(() => {
-    if (hasNextPage && !isFetching && !isError) void fetchNextPage();
-  }, [hasNextPage, isFetching, isError, fetchNextPage]);
+    if (hasNextPage && !isFetching && !isError && loaded < MAX_USER_PAGES) void fetchNextPage();
+  }, [hasNextPage, isFetching, isError, loaded, fetchNextPage]);
   const users = accounts.data?.pages.flatMap((page) => page.items) ?? [];
   const emails = new Map(users.map((user) => [user.id, user.email]));
   const actor = (entry: AuditLogEntry) =>
