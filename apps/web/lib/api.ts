@@ -58,7 +58,7 @@ export interface ApiClientOptions {
 
 export function createApiClient({ baseUrl, fetch: send, lock = browserLock }: ApiClientOptions) {
   async function request(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "PATCH",
     path: string,
     body?: object,
     extra: Record<string, string> = {},
@@ -106,6 +106,9 @@ export function createApiClient({ baseUrl, fetch: send, lock = browserLock }: Ap
     /** A response whose body is read as it arrives. */
     async stream(path: string, headers: Record<string, string>, signal: AbortSignal) {
       return request("GET", path, undefined, headers, signal);
+    },
+    async patch(path: string, body: object): Promise<Response> {
+      return request("PATCH", path, body);
     },
     async post(
       path: string,
