@@ -91,3 +91,40 @@ test("an admin ignores a finding with a reason; a viewer can't", async ({ page, 
   await page.getByLabel("Status").selectOption("ignored");
   await expect(card).toHaveCount(1);
 });
+
+test("Explain says why it can't start when the review's commit is unknown", async ({ page }) => {
+  await signInAndWait(page);
+  const { runId } = await startReview(page);
+  const title = `unknown commit ${randomBytes(6).toString("hex")}`;
+  // No source token is asked for, so the run never records the commit it read.
+  const report = await startJob(runId);
+  await report([
+    {
+      seq: 1,
+      type: "finding",
+      payload: {
+        severity: "low",
+        category: "test",
+        file: "a.ts",
+        line: 1,
+        title,
+        exploitScenario: "e",
+        fix: "f",
+      },
+    },
+    {
+      seq: 2,
+      type: "job_finished",
+      payload: {
+        outcome: "succeeded",
+        usage: { turns: 1, inputTokens: 1, outputTokens: 1, costUsd: 0.01 },
+      },
+    },
+  ]);
+
+  await page.goto(`/runs/${runId}`);
+  const card = page.getByRole("article").filter({ hasText: title });
+  await card.getByRole("button", { name: "Explain", exact: true }).click();
+  await card.getByRole("button", { name: "Start explanation" }).click();
+  await expect(card.getByRole("alert")).toHaveText("The reviewed commit isn't known");
+});
