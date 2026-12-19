@@ -1,6 +1,7 @@
 import {
   ApprovePlanRequestSchema,
   ChangeEditSchema,
+  ChangeFilesSchema,
   ChangeSetSchema,
   changePathProblem,
   FixPlanResultSchema,
@@ -186,5 +187,21 @@ describe("the approval bodies", () => {
     expect(RejectPlanRequestSchema.safeParse({ reason: "  this is a real reason  " }).success).toBe(
       true,
     );
+  });
+});
+
+describe("ChangeFilesSchema", () => {
+  const f = (path: string, content = "x") => ({
+    path,
+    action: "create" as const,
+    mode: "100644" as const,
+    content,
+  });
+  it("refuses a path twice, whatever its case, and too much text", () => {
+    expect(ChangeFilesSchema.safeParse([f("a.ts"), f("b.ts")]).success).toBe(true);
+    expect(ChangeFilesSchema.safeParse([f("a.ts"), f("A.TS")]).success).toBe(false);
+    const big = ["a", "b", "c", "d", "e"].map((n) => f(`${n}.txt`, "x".repeat(250_000)));
+    expect(ChangeFilesSchema.safeParse(big).success).toBe(false);
+    expect(ChangeFilesSchema.safeParse([]).success).toBe(false);
   });
 });

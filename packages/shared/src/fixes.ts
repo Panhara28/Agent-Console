@@ -162,30 +162,35 @@ export const ChangeFileSchema = z
   });
 export type ChangeFile = z.infer<typeof ChangeFileSchema>;
 
-/** What the worker sends to the API for an implement_fix job. The API checks it again. */
-export const ChangeSetSchema = z
-  .object({
-    summary: untrustedText(MAX_CHANGE_SUMMARY_LENGTH).min(1),
-    files: z.array(ChangeFileSchema).min(1).max(MAX_CHANGE_FILES),
-  })
-  .strict()
-  .superRefine((set, context) => {
+/** The files of a change set: no path twice (GitHub keeps case, a checkout on macOS doesn't), and a size limit. */
+export const ChangeFilesSchema = z
+  .array(ChangeFileSchema)
+  .min(1)
+  .max(MAX_CHANGE_FILES)
+  .superRefine((files, context) => {
     const seen = new Set<string>();
     let bytes = 0;
-    for (const file of set.files) {
-      // GitHub treats paths as case-sensitive but a checkout on macOS doesn't.
-      const key = file.path.toLowerCase();
+    for (const file of files) {
+      const key = file.path.normalize("NFC").toLowerCase();
       if (seen.has(key)) {
-        context.addIssue({ code: "custom", message: "A path appears twice", path: ["files"] });
+        context.addIssue({ code: "custom", message: "A path appears twice" });
         return;
       }
       seen.add(key);
       bytes += file.content === undefined ? 0 : utf8Bytes(file.content);
     }
     if (bytes > MAX_CHANGE_TOTAL_BYTES) {
-      context.addIssue({ code: "custom", message: "The change set is too large", path: ["files"] });
+      context.addIssue({ code: "custom", message: "The change set is too large" });
     }
   });
+
+/** What the worker sends to the API for an implement_fix job. The API checks it again. */
+export const ChangeSetSchema = z
+  .object({
+    summary: untrustedText(MAX_CHANGE_SUMMARY_LENGTH).min(1),
+    files: ChangeFilesSchema,
+  })
+  .strict();
 export type ChangeSet = z.infer<typeof ChangeSetSchema>;
 
 /** POST /runs/:id/plan/approve. The comment is the approver's own words. */

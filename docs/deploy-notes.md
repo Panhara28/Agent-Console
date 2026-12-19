@@ -155,6 +155,8 @@ UPDATE `Job` SET `type` = 'security_review' WHERE `type` = 'explain_finding';
 
 **Fix flow, part 3 (5a-3).** `POST /runs/:id/fix/approve` and `/fix/reject` (approvers and admins; `:id` is the plan run), the 7-day expiry in the sweeper, and the API setting `APPROVAL_SEPARATION_OF_DUTIES` (default `true`). No migration. An approval queues an `implement_fix` run; until 5b the worker refuses that job type, so it fails at once and the finding goes back to `open`. With the sweeper running, 5a-3 meets the release-order requirement above.
 
+**Fix flow, part 4 (5a-4).** The API's GitHub client can publish an approved change (blobs, tree, commit, a new `agent-console/fix-*` branch, a draft PR) with a one-repository write token, and its fetch refuses every other GitHub write (merge, ref update or delete, auto-merge, comments, reviews). Nothing calls it yet (5a-5), and no GitHub App permission changes: the App already has `contents: write` and `pull_requests: write`. No migration and no setting. Rolling back needs nothing.
+
 **Configuration.** Leave `WORKER_API_TOKEN` empty until the sandbox is approved (PR 3e): empty turns agent jobs off. Later, generate it with `openssl rand -hex 32` and give it only to `api` and `worker`. The API accepts one value at a time, so a change interrupts running jobs: wait until none is running.
 
 The worker also needs `WORKER_API_URL`, the API's origin on the private network (`http://api:4000` in Compose), `REDIS_URL` with its own restricted Redis user, and `NODE_ENV=production`. Give it nothing else: with jobs on, it refuses to start if its environment has a database, GitHub App, webhook or Anthropic secret. Today every service shares one environment file, so split it first (see `docs/follow-ups.md`).
