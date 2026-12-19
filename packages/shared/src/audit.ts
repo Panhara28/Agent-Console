@@ -28,6 +28,8 @@ export const AuditActionSchema = z.enum([
   "fix_plan.approved",
   "fix_plan.rejected",
   "fix_plan.expired",
+  /** The API stored the change set that an implement_fix job returned. */
+  "fix.change_received",
   /** The API created a branch for an approved change set. */
   "fix.pushed",
   "fix.pull_request_opened",

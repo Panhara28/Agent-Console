@@ -29,7 +29,7 @@ An operator clicks **Fix it** on an open finding. A `plan_fix` job writes a plan
 2. **5a-2** Fix it and plans in the API: `POST /findings/:id/fix`, plan stored on success, `GET /runs/:id/fix`, finding status.
 3. **5a-3** Approve and reject: the `fixes` module, the setting, the plan expiry in the sweeper.
 4. **5a-4** GitHub write client with the allowlist.
-5. **5a-5** Change-set intake, publishing and PR linking; webhooks set `fixed` or `open`.
+5. **5a-5a** Change-set intake: `POST /internal/jobs/:id/change-set` (2 MB), stored in `FixChange`, checked against the approval in the database. **5a-5b** Publishing (the API calls `publishChange` for a succeeded run), PR linking, and the webhooks that set `fixed` or `open`.
 6. **5b-1** Sandbox and broker: `plan-fix.md`, `implement-fix.md`, the edit applier, the new types.
 7. **5b-2** Worker: plan and implement paths, sending the change set.
 8. **5c-1** Web: Fix it, the plan panel, Approve and Reject.
