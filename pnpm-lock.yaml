@@ -165,9 +165,6 @@ importers:
       react-dom:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
-      shadcn:
-        specifier: 4.24.1
-        version: 4.24.1
       tw-animate-css:
         specifier: 1.4.0
         version: 1.4.0
@@ -187,6 +184,9 @@ importers:
       eslint-config-next:
         specifier: 16.5.0
         version: 16.5.0(@typescript-eslint/parser@8.74.0(eslint@9.39.5(jiti@2.7.0))(typescript@5.9.3))(eslint@9.39.5(jiti@2.7.0))(typescript@5.9.3)
+      shadcn:
+        specifier: 4.24.1
+        version: 4.24.1
       tailwindcss:
         specifier: 4.3.3
         version: 4.3.3
