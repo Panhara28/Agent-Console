@@ -2,9 +2,12 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useUser } from "@/components/auth/auth-gate";
+import { UserMenu } from "@/components/layout/user-menu";
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
@@ -14,12 +17,13 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { isActive, NAV_GROUPS, PAGES } from "@/lib/nav";
+import { isActive, navFor, PAGES } from "@/lib/nav";
 import { siteConfig } from "@/lib/site";
 
 export function AppSidebar() {
   const pathname = usePathname();
   const { setOpenMobile } = useSidebar();
+  const { role } = useUser();
 
   return (
     <Sidebar variant="floating" collapsible="icon">
@@ -35,7 +39,7 @@ export function AppSidebar() {
         </Link>
       </SidebarHeader>
       <SidebarContent className="gap-0 [scrollbar-width:thin]">
-        {NAV_GROUPS.map((group) => (
+        {navFor(role).map((group) => (
           <SidebarGroup key={group.label} className="px-3 py-1.5">
             <SidebarGroupLabel className="h-7 text-[11px] font-medium tracking-wide uppercase">
               {group.label}
@@ -70,6 +74,9 @@ export function AppSidebar() {
           </SidebarGroup>
         ))}
       </SidebarContent>
+      <SidebarFooter className="border-t p-3">
+        <UserMenu />
+      </SidebarFooter>
     </Sidebar>
   );
 }

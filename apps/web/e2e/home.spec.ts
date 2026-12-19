@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
+import { admin, signIn } from "./users";
 
 test("home page shows the Agent Console heading", async ({ page }) => {
-  const response = await page.goto("/");
-  expect(response?.status()).toBe(200);
+  await signIn(page, admin());
+  await expect(page).toHaveURL("/");
   await expect(page).toHaveTitle("Agent Console");
   await expect(page.getByRole("heading", { level: 1, name: "Agent Console" })).toBeVisible();
 });
@@ -23,7 +24,9 @@ test("pages run under a nonce-based Content-Security-Policy without violations",
     if (message.type() === "error") problems.push(message.text());
   });
 
-  const response = await page.goto("/");
+  await signIn(page, admin());
+  await expect(page).toHaveURL("/");
+  const response = await page.reload();
   const policy = response?.headers()["content-security-policy"] ?? "";
   expect(policy).toMatch(/script-src 'self' 'nonce-[^']+' 'strict-dynamic';/);
 
@@ -35,7 +38,7 @@ test("pages run under a nonce-based Content-Security-Policy without violations",
 });
 
 test("the sidebar opens each section", async ({ page }) => {
-  await page.goto("/");
+  await signIn(page, admin());
   const sections = ["Repositories", "Runs", "Findings", "Audit log", "Users"];
   for (const name of sections) {
     await page.locator('[data-slot="sidebar"]').getByRole("link", { name }).click();

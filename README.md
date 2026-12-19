@@ -88,6 +88,12 @@ If MySQL or Redis already run on your machine, set `MYSQL_HOST_PORT` / `REDIS_HO
 
 Health endpoints: api `GET http://localhost:4000/health` (liveness) and `GET http://localhost:4000/ready` (MySQL and Redis reachable; 503 otherwise), worker `GET http://localhost:4100/health`.
 
+### Web e2e tests locally
+
+The web tests run the real API against the same test database and Redis as the API e2e tests. Set them up and export `DATABASE_URL` and `REDIS_URL` as in the next section, then run `pnpm --filter web test:e2e`. The run creates test users in that database.
+
+The web app finds the API at `NEXT_PUBLIC_API_URL` (default `http://localhost:4000`; a deployment on Vercel must set it). The API must list the web app's origin in `WEB_ORIGIN`, and the two must share a registrable domain, or the session cookies aren't sent.
+
 ### API e2e tests locally
 
 The e2e tests write to a real database and refuse any database whose name doesn't end in `_test`. They also need Redis (login rate limits); each test app uses its own Redis key prefix and deletes its keys afterwards.
