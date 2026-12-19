@@ -1,9 +1,15 @@
 import type { Metadata } from "next";
-import { ComingSoon } from "@/components/layout/coming-soon";
+import { PageShell } from "@/components/layout/page-shell";
+import { RepositoryList } from "@/components/repositories/repository-list";
+import { PAGES } from "@/lib/nav";
 import { pageTitle } from "@/lib/site";
 
 export const metadata: Metadata = { title: pageTitle("Repositories") };
 
 export default function RepositoriesPage() {
-  return <ComingSoon page="repositories" />;
+  return (
+    <PageShell title={PAGES.repositories.title} description={PAGES.repositories.description}>
+      <RepositoryList />
+    </PageShell>
+  );
 }

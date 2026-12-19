@@ -9,7 +9,9 @@ test("a visitor who isn't signed in is sent to the login page", async ({ page })
 });
 
 test("a wrong password shows one message and stays on the page", async ({ page }) => {
-  await signIn(page, { email: "nobody@example.test", password: "not-the-password" });
+  // A new address each run: failed attempts are counted per email.
+  const email = `nobody-${Date.now()}@example.test`;
+  await signIn(page, { email, password: "not-the-password" });
   await expect(page.getByRole("alert").first()).toHaveText("Invalid email or password.");
   await expect(page).toHaveURL("/login");
 });
