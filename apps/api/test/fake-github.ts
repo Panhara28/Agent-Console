@@ -44,6 +44,8 @@ export class FakeGitHub {
   /** Tokens the API gave back. */
   readonly revoked: string[] = [];
   private readonly repositories = new Map<string, FakeRepository>();
+  /** For one call that went through: true replaces its answer with a 502, once. */
+  loseAnswerOf: ((call: string) => boolean) | undefined;
   /** Runs before each answer. Return a Response to replace the answer. */
   intercept: ((call: string) => Response | undefined | Promise<Response | undefined>) | undefined;
 
@@ -207,6 +209,17 @@ export class FakeGitHub {
       written.refs.set(ref, String(body.sha));
       return json(201, { ref, object: { sha: String(body.sha) } });
     }
+    if (method === "GET") {
+      return json(
+        200,
+        written.pulls.map((pull) => ({
+          number: pull.number,
+          html_url: `https://github.com/${repository.owner}/${repository.name}/pull/${pull.number}`,
+          draft: pull.draft,
+          head: { ref: pull.head },
+        })),
+      );
+    }
     const number = written.pulls.length + 1;
     const pull = {
       number,
@@ -271,7 +284,14 @@ export class FakeGitHub {
       return new Response(null, { status: 204 });
     }
     const written = this.git(call, init?.body);
-    if (written) return written;
+    if (written) {
+      // The call happened, but the answer is lost on the way back.
+      if (this.loseAnswerOf?.(call)) {
+        this.loseAnswerOf = undefined;
+        return json(502, { message: "Bad Gateway" });
+      }
+      return written;
+    }
     const [, owner, name, rest] =
       /^GET \/repos\/([^/]+)\/([^/]+)(\/installation|\/git\/ref\/heads%2F[^/]+)?$/.exec(call) ?? [];
     const repository = this.repositories.get(`${owner}/${name}`.toLowerCase());

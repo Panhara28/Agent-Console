@@ -39,6 +39,7 @@ describe("publishing an approved change (e2e)", () => {
   });
   afterEach(() => {
     github.intercept = undefined;
+    github.loseAnswerOf = undefined;
     jest.restoreAllMocks();
   });
 
@@ -227,6 +228,50 @@ describe("publishing an approved change (e2e)", () => {
     expect(await statusOf(findingId)).toBe("open");
   });
 
+  it("does not give the finding back again when a closed pull request is edited later", async () => {
+    const { findingId, implementRunId, job, repository } = await implementing();
+    await published(job);
+    const branch = `agent-console/fix-${implementRunId}`;
+    const closed = (updated: string) =>
+      pullEvent(repository, branch, { number: 1, state: "closed", merged: false, updated });
+    await sendWebhook(app, "pull_request", closed("2030-01-02T00:00:00Z")).expect(200);
+    expect(await statusOf(findingId)).toBe("open");
+    // A new fix is started for the same finding, and then the old pull request is edited.
+    await prisma.finding.update({ where: { id: findingId }, data: { status: "fixing" } });
+    await sendWebhook(app, "pull_request", closed("2030-01-03T00:00:00Z")).expect(200);
+    expect(await statusOf(findingId)).toBe("fixing");
+  });
+
+  it("notes a merge whose head isn't the commit we pushed", async () => {
+    const { findingId, implementRunId, job, repository } = await implementing();
+    await published(job);
+    const merged = pullEvent(repository, `agent-console/fix-${implementRunId}`, {
+      number: 1,
+      state: "closed",
+      merged: true,
+      updated: "2030-01-02T00:00:00Z",
+    });
+    (merged.pull_request as Payload).head.sha = "b".repeat(40);
+    await sendWebhook(app, "pull_request", merged).expect(200);
+    expect(await statusOf(findingId)).toBe("fixed");
+    const audit = await prisma.auditLog.findFirstOrThrow({
+      where: { action: "finding.status_changed", targetId: findingId },
+      orderBy: { id: "desc" },
+    });
+    expect(audit.metadata).toMatchObject({ reason: "pull_request_merged", headChanged: true });
+  });
+
+  it("finds the pull request when GitHub opened it but the answer was lost", async () => {
+    const { findingId, implementRunId, job, repository } = await implementing();
+    github.loseAnswerOf = (made) => made.startsWith("POST /repos") && made.endsWith("/pulls");
+    await published(job);
+    expect(github.loseAnswerOf).toBeUndefined();
+    const row = await prisma.fixChange.findUniqueOrThrow({ where: { runId: implementRunId } });
+    expect(row).toMatchObject({ pullRequestNumber: 1, publishError: null });
+    expect(await statusOf(findingId)).toBe("fixing");
+    expect(github.repositoryOf(repository.id)?.written?.pulls).toHaveLength(1);
+  });
+
   it("ignores a pull request that only borrows the branch name", async () => {
     const { findingId, implementRunId, job, repository } = await implementing();
     await published(job);
@@ -293,6 +338,42 @@ describe("publishing an approved change (e2e)", () => {
       expect(JSON.stringify(audit.metadata)).not.toContain(message);
     },
   );
+
+  it("keeps the finding while a pull request that isn't a draft is open, and follows it", async () => {
+    const { findingId, implementRunId, job, repository } = await implementing();
+    const branch = `agent-console/fix-${implementRunId}`;
+    github.intercept = (made) =>
+      made.startsWith("POST /repos") && made.endsWith("/pulls")
+        ? json(201, {
+            number: 7,
+            html_url: "https://github.com/octo/hello/pull/7",
+            draft: false,
+            head: { ref: branch },
+          })
+        : undefined;
+    await published(job);
+    github.intercept = undefined;
+    expect(
+      await prisma.fixChange.findUniqueOrThrow({ where: { runId: implementRunId } }),
+    ).toMatchObject({ publishError: "github_refused", pullRequestNumber: 7 });
+    const audit = await prisma.auditLog.findFirstOrThrow({
+      where: { action: "fix.publish_failed", targetId: implementRunId },
+    });
+    expect(audit.metadata).toMatchObject({ pullRequestNumber: 7 });
+    // A person has to deal with that pull request: the finding isn't offered for another fix.
+    expect(await statusOf(findingId)).toBe("fixing");
+    await sendWebhook(
+      app,
+      "pull_request",
+      pullEvent(repository, branch, {
+        number: 7,
+        state: "closed",
+        merged: false,
+        updated: "2030-01-02T00:00:00Z",
+      }),
+    ).expect(200);
+    expect(await statusOf(findingId)).toBe("open");
+  });
 
   it("publishes nothing when the plan is no longer approved", async () => {
     const { findingId, planRun, implementRunId, job } = await implementing();

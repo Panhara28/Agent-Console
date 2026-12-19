@@ -7,6 +7,7 @@ import { GitHubAppClient, GitHubError } from "../github/github-app.client";
 import type { PublishInput } from "../github/publish";
 import { PrismaService } from "../prisma/prisma.service";
 import { reopenFinding } from "./reopen-finding";
+import { settleFinding } from "./settle-fix";
 import { RunChanges } from "./run-changes.service";
 
 /** A change nobody claimed in this time (the API stopped before it started) is published by the sweeper. */
@@ -97,9 +98,13 @@ export class FixPublisher {
       },
       orderBy: { id: "asc" },
       take: PER_SWEEP,
-      select: { runId: true },
+      select: { runId: true, run: { select: { repositoryId: true } } },
     });
-    for (const { runId } of stuck) await this.fail(runId, "github_refused");
+    for (const { runId, run } of stuck) {
+      // This process may still be sending it.
+      if (this.chains.has(run.repositoryId)) continue;
+      await this.fail(runId, "github_refused");
+    }
   }
 
   private async publish(runId: string): Promise<void> {
@@ -253,26 +258,53 @@ export class FixPublisher {
       await retryOnWriteConflict(() =>
         this.prisma.$transaction(async (tx) => {
           await tx.$queryRaw`SELECT id FROM \`Repository\` WHERE id = ${prepared.repositoryId} FOR UPDATE`;
-          await tx.fixChange.update({
-            where: { runId: prepared.runId },
+          // Not if the sweeper gave up on this publish in the meantime: then only the number is kept.
+          const open = await tx.fixChange.updateMany({
+            where: { runId: prepared.runId, publishError: null },
             data: {
               commitSha: result.commitSha,
               pullRequestNumber: result.pullRequestNumber,
               // The files are in the pull request now.
               content: null,
             },
-            select: { id: true },
           });
-          await tx.run.update({
-            where: { id: prepared.runId },
-            data: { stage: "pull_request" },
-            select: { id: true },
-          });
+          if (open.count === 1) {
+            await tx.run.update({
+              where: { id: prepared.runId },
+              data: { stage: "pull_request" },
+              select: { id: true },
+            });
+          } else {
+            await tx.fixChange.updateMany({
+              where: { runId: prepared.runId },
+              data: { pullRequestNumber: result.pullRequestNumber, commitSha: result.commitSha },
+            });
+          }
           // The webhook may have arrived first; the other way round it links the row itself.
           await tx.pullRequest.updateMany({
             where: { repositoryId: prepared.repositoryId, number: result.pullRequestNumber },
             data: { runId: prepared.runId },
           });
+          // ...and it may already have been closed, before we knew its number.
+          const linked = await tx.pullRequest.findUnique({
+            where: {
+              repositoryId_number: {
+                repositoryId: prepared.repositoryId,
+                number: result.pullRequestNumber,
+              },
+            },
+            select: { state: true, headSha: true },
+          });
+          if (open.count === 1 && linked && linked.state !== "open") {
+            await settleFinding(tx, this.audit, {
+              runId: prepared.runId,
+              findingId: prepared.findingId,
+              number: result.pullRequestNumber,
+              state: linked.state,
+              headSha: linked.headSha,
+              pushedSha: result.commitSha,
+            });
+          }
           await this.audit.record(
             {
               actor: { type: "system", id: "fixes" },
@@ -365,7 +397,11 @@ export class FixPublisher {
       },
       tx,
     );
-    if (findingId) await reopenFinding(tx, this.audit, findingId, runId, "publish_failed");
+    // A pull request exists that isn't a draft: the finding stays `fixing` until it is closed, and
+    // the webhook follows it by its number.
+    if (findingId && !cause?.pullRequestNumber) {
+      await reopenFinding(tx, this.audit, findingId, runId, "publish_failed");
+    }
   }
 }
 
