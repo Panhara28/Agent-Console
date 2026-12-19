@@ -29,7 +29,7 @@ Also approved: `@tanstack/react-query` and `@xyflow/react`, added in the steps t
 
 1. 4a-1 foundation: Tailwind, theme, components, app layout, placeholder pages, CSP with a nonce.
 2. 4a-2 API client (with the env check, and the API origin in `connect-src`), login, role-based navigation and user menu, forced password change, one-at-a-time token refresh, e2e stack (MySQL and Redis in the `web-e2e` CI job). Routing on 403 `password_change_required` from other requests, and the Idempotency-Key retry helper, come with the first pages that fetch data (4a-4).
-3. 4a-3 findings API: list, detail, ignore with a reason.
+3. 4a-3 findings API: list, detail, ignore with a reason. The repository name on runs and the role map in `packages/shared` come with the first pages that need them (4a-4).
 4. 4a-4 Repositories and Runs pages.
 5. 4a-5 run detail: pipeline, live log over fetch-based SSE, findings.
 6. 4a-6 Findings page and cards.

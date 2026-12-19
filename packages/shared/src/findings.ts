@@ -41,6 +41,7 @@ export type ReviewResult = z.infer<typeof ReviewResultSchema>;
 export const FindingSchema = AgentFindingSchema.extend({
   id: z.string(),
   runId: z.string(),
+  repositoryId: z.string(),
   status: FindingStatusSchema,
   createdAt: z.string(),
 }).strict();
@@ -61,3 +62,28 @@ export const FindingPageSchema = z
   .object({ items: z.array(FindingSchema), nextCursor: z.string().nullable() })
   .strict();
 export type FindingPage = z.infer<typeof FindingPageSchema>;
+
+export const FindingIdParamSchema = IdSchema;
+
+/** GET /findings: across runs, newest first. */
+export const AllFindingsQuerySchema = FindingListQuerySchema.extend({
+  repositoryId: IdSchema.optional(),
+  runId: IdSchema.optional(),
+}).strict();
+export type AllFindingsQuery = z.infer<typeof AllFindingsQuerySchema>;
+
+export const IGNORE_REASON_MIN_LENGTH = 10;
+/** Small enough that the audit row keeps the whole reason (see MAX_METADATA_BYTES in the API). */
+export const IGNORE_REASON_MAX_LENGTH = 1000;
+// Control characters take six bytes each as JSON. Tabs and line breaks are fine.
+const CONTROL_CHARACTER = /(?![\t\n\r])\p{Cc}/u;
+
+export const IgnoreFindingRequestSchema = z
+  .object({
+    reason: untrustedText(IGNORE_REASON_MAX_LENGTH)
+      .refine((text) => !CONTROL_CHARACTER.test(text), "must not contain control characters")
+      .transform((text) => text.trim())
+      .pipe(z.string().min(IGNORE_REASON_MIN_LENGTH)),
+  })
+  .strict();
+export type IgnoreFindingRequest = z.infer<typeof IgnoreFindingRequestSchema>;

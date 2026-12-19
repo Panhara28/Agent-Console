@@ -6,6 +6,7 @@ import { AuthModule } from "./auth/auth.module";
 import { DatabaseBusyFilter } from "./common/database-busy.filter";
 import { ConfigModule } from "./config/config.module";
 import type { AppConfig } from "./config/env";
+import { FindingsModule } from "./findings/findings.module";
 import { GitHubModule } from "./github/github.module";
 import { HealthController } from "./health/health.controller";
 import { ReadyController } from "./health/ready.controller";
@@ -36,6 +37,7 @@ export class AppModule {
         RepositoriesModule,
         JobsModule,
         RunsModule,
+        FindingsModule,
         ...extraImports,
       ],
       controllers: [HealthController, ReadyController],
