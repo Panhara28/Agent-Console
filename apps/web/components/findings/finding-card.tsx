@@ -3,6 +3,7 @@
 import { type Finding, isApproverRole } from "@agent-console/shared";
 import { useState, type ReactNode } from "react";
 import { useUser } from "@/components/auth/auth-gate";
+import { ExplainPanel } from "@/components/findings/explain-panel";
 import { IgnoreForm } from "@/components/findings/ignore-form";
 import { SeverityBadge } from "@/components/severity-badge";
 import { StatusBadge } from "@/components/status-badge";
@@ -27,6 +28,9 @@ export function FindingCard({
 }: Readonly<{ finding: Finding; context?: ReactNode }>) {
   const { role } = useUser();
   const [ignoring, setIgnoring] = useState(false);
+  const [explaining, setExplaining] = useState(false);
+  // Kept mounted once opened, so a start that may not have arrived keeps its Idempotency-Key.
+  const [explainOpened, setExplainOpened] = useState(false);
   const open = finding.status === "open";
 
   return (
@@ -55,7 +59,15 @@ export function FindingCard({
         <Button size="sm" variant="outline" disabled>
           Fix it
         </Button>
-        <Button size="sm" variant="outline" disabled>
+        <Button
+          size="sm"
+          variant="outline"
+          aria-expanded={explaining}
+          onClick={() => {
+            setExplaining((shown) => !shown);
+            setExplainOpened(true);
+          }}
+        >
           Explain
         </Button>
         <Button
@@ -67,10 +79,15 @@ export function FindingCard({
           Ignore
         </Button>
         <span className="text-xs text-muted-foreground">
-          Fix it and Explain aren&apos;t available yet.
+          Fix it isn&apos;t available yet.
           {!isApproverRole(role) && " Only approvers and admins can ignore."}
         </span>
       </div>
+      {explainOpened && (
+        <div hidden={!explaining}>
+          <ExplainPanel findingId={finding.id} />
+        </div>
+      )}
       {ignoring && open && <IgnoreForm findingId={finding.id} onClose={() => setIgnoring(false)} />}
     </article>
   );

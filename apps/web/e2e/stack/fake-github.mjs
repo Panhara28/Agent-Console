@@ -26,15 +26,23 @@ globalThis.fetch = async (input, init) => {
   const call = `${init?.method ?? "GET"} ${url.pathname}`;
 
   if (/^POST \/app\/installations\/\d+\/access_tokens$/.test(call)) {
-    const { repositories = [], permissions } = JSON.parse(String(init?.body));
+    const { repositories = [], repository_ids = [], permissions } = JSON.parse(String(init?.body));
     return json(201, {
       token: `ghs_e2e_${Date.now()}`,
       expires_at: new Date(Date.now() + 3_600_000).toISOString(),
       permissions: { metadata: "read", ...permissions },
-      repositories: repositories.map((name) => ({ id: idOf(name), name })),
+      repositories: [
+        ...repositories.map((name) => ({ id: idOf(name), name })),
+        // A source token asks by id. The name isn't needed.
+        ...repository_ids.map((id) => ({ id, name: "" })),
+      ],
     });
   }
   if (call === "DELETE /installation/token") return new Response(null, { status: 204 });
+
+  if (/^GET \/repos\/[^/]+\/[^/]+\/git\/ref\/heads(?:\/|%2F).+$/.test(call)) {
+    return json(200, { object: { type: "commit", sha: "a".repeat(40) } });
+  }
 
   const [, owner, name, installation] =
     /^GET \/repos\/([^/]+)\/([^/]+)(\/installation)?$/.exec(call) ?? [];
