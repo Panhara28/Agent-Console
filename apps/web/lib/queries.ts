@@ -8,13 +8,9 @@ import {
   type Run,
 } from "@agent-console/shared";
 import { api } from "@/lib/api";
+import { search } from "@/lib/search";
 
 const POLL_MS = 3000;
-
-function search(filters: Record<string, string | undefined>): string {
-  const entries = Object.entries(filters).filter((entry): entry is [string, string] => !!entry[1]);
-  return entries.length > 0 ? `?${new URLSearchParams(entries)}` : "";
-}
 
 export function useRepositories() {
   return useInfiniteQuery({

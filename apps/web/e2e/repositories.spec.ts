@@ -1,41 +1,15 @@
-import { randomBytes } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
-import { admin, readyUser, signIn, type TestUser } from "./users";
-
-const newName = () => `repo-${randomBytes(6).toString("hex")}`;
+import { connect, newName, reveal, row, signInAndWait } from "./review";
+import { admin, readyUser, type TestUser } from "./users";
 
 async function signInAndOpen(page: Page, user: TestUser) {
-  await signIn(page, user);
-  // Signing in loads the overview; wait for it before going elsewhere.
-  await expect(page.getByRole("heading", { level: 1, name: "Agent Console" })).toBeVisible();
+  await signInAndWait(page, user);
   await openRepositories(page);
 }
 
 async function openRepositories(page: Page) {
   await page.goto("/repositories");
   await expect(page.getByRole("heading", { level: 1, name: "Repositories" })).toBeVisible();
-}
-
-async function connect(page: Page, name: string) {
-  await page.getByLabel("Owner").fill("e2e-org");
-  await page.getByLabel("Repository", { exact: true }).fill(name);
-  await page.getByRole("button", { name: "Connect repository" }).click();
-}
-
-const row = (page: Page, name: string) => page.getByRole("row").filter({ hasText: name });
-
-/** The list is oldest first and paged, and a developer's test database holds many repositories. */
-async function reveal(page: Page, name: string) {
-  const more = page.getByRole("button", { name: "Load more" });
-  const found = row(page, name);
-  await expect(found.or(more).first()).toBeVisible();
-  while ((await found.count()) === 0) {
-    await more.click();
-    // Disabled while the next page loads, and gone after the last one.
-    await expect(
-      found.or(page.locator("button:enabled", { hasText: "Load more" })).first(),
-    ).toBeVisible();
-  }
 }
 
 test("an admin connects a repository, starts one review, and disables it", async ({ page }) => {

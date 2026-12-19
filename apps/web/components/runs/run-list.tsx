@@ -3,6 +3,7 @@
 import { RUN_STATUSES, type RunStatus } from "@agent-console/shared";
 import Link from "next/link";
 import { useState } from "react";
+import { FilterSelect } from "@/components/filter-select";
 import { ListState } from "@/components/list-state";
 import { StatusBadge } from "@/components/status-badge";
 import { Card, CardContent } from "@/components/ui/card";
@@ -48,24 +49,7 @@ export function RunList() {
               ))}
             </select>
           </div>
-          <div className="flex items-center gap-2">
-            <Label htmlFor="status">Status</Label>
-            <select
-              id="status"
-              className={SELECT}
-              value={status ?? ""}
-              onChange={(event) =>
-                setStatus(RUN_STATUSES.find((value) => value === event.target.value))
-              }
-            >
-              <option value="">All</option>
-              {RUN_STATUSES.map((value) => (
-                <option key={value} value={value}>
-                  {value}
-                </option>
-              ))}
-            </select>
-          </div>
+          <FilterSelect label="Status" options={RUN_STATUSES} value={status} onChange={setStatus} />
         </div>
         {runs.length > 0 && (
           <Table>

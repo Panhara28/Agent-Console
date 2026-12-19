@@ -1,4 +1,11 @@
-import { Ban, CircleCheck, CircleDashed, LoaderCircle, OctagonAlert } from "lucide-react";
+import {
+  Ban,
+  CircleCheck,
+  CircleDashed,
+  CircleDot,
+  LoaderCircle,
+  OctagonAlert,
+} from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -17,6 +24,10 @@ const STATUS = {
   failed: ["crit", OctagonAlert],
   active: ["ok", CircleCheck],
   disabled: ["idle", Ban],
+  open: ["info", CircleDot],
+  fixing: ["info", LoaderCircle],
+  fixed: ["ok", CircleCheck],
+  ignored: ["idle", Ban],
 } satisfies Record<string, [keyof typeof TONES, LucideIcon]>;
 
 export function StatusBadge({ status }: Readonly<{ status: keyof typeof STATUS }>) {
