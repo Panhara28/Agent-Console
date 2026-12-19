@@ -2,6 +2,7 @@
 
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { type AuditLogEntry, AuditLogPageSchema } from "@agent-console/shared";
+import { useEffect } from "react";
 import { ListState } from "@/components/list-state";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -27,8 +28,13 @@ export function AuditLog() {
     getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
   const entries = query.data?.pages.flatMap((page) => page.items) ?? [];
-  // Emails come from the first page of users; other actors show as their id.
-  const users = useUsers().data?.pages.flatMap((page) => page.items) ?? [];
+  // Every page of users, so that each actor shows by email. A team's accounts are few.
+  const accounts = useUsers();
+  const { hasNextPage, isFetching, isError, fetchNextPage } = accounts;
+  useEffect(() => {
+    if (hasNextPage && !isFetching && !isError) void fetchNextPage();
+  }, [hasNextPage, isFetching, isError, fetchNextPage]);
+  const users = accounts.data?.pages.flatMap((page) => page.items) ?? [];
   const emails = new Map(users.map((user) => [user.id, user.email]));
   const actor = (entry: AuditLogEntry) =>
     (entry.actorId && (emails.get(entry.actorId) ?? entry.actorId)) || entry.actorType;
@@ -57,7 +63,7 @@ export function AuditLog() {
                   <TableCell className="font-mono text-xs">
                     {entry.targetType ? `${entry.targetType} ${entry.targetId ?? ""}` : "—"}
                   </TableCell>
-                  <TableCell className="max-w-md overflow-hidden font-mono text-xs whitespace-normal">
+                  <TableCell className="max-w-md min-w-80 overflow-hidden font-mono text-xs whitespace-normal">
                     {/* Can hold what a person or GitHub wrote. */}
                     {entry.metadata ? <UntrustedText text={JSON.stringify(entry.metadata)} /> : "—"}
                   </TableCell>
