@@ -3,7 +3,12 @@ import { IdSchema } from "./ids";
 
 export const RunIdParamSchema = IdSchema;
 
-export const RUN_TYPES = ["security_review", "explain_finding"] as const;
+export const RUN_TYPES = [
+  "security_review",
+  "explain_finding",
+  "plan_fix",
+  "implement_fix",
+] as const;
 export const RunTypeSchema = z.enum(RUN_TYPES);
 export type RunType = z.infer<typeof RunTypeSchema>;
 
@@ -51,6 +56,8 @@ export const FailureReasonSchema = z.enum([
   "user_disabled",
   /** The user who requested it lost the role that allows it before it started. */
   "user_role_lost",
+  /** An approved change set couldn't be turned into a draft pull request. */
+  "publish_failed",
 ]);
 export type FailureReason = z.infer<typeof FailureReasonSchema>;
 

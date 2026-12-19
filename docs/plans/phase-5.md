@@ -1,0 +1,56 @@
+# Phase 5 plan: fix flow with approval gates
+
+Approved by the user on 2026-12-19 (run model, edit approach, CI-secrets risk and the defaults below).
+
+## Goal
+
+An operator clicks **Fix it** on an open finding. A `plan_fix` job writes a plan, which waits as `awaiting_approval`. A different person with the approver role approves it, or rejects it with a reason. Approval starts `implement_fix`. The agent's edits come back as a validated change set. The **API** pushes them to a new branch and opens a **draft** pull request through the GitHub App. The PR is linked to the run and shown with its CI status. Nothing in the app ever merges.
+
+## Decisions
+
+- **Two linked runs.** `plan_fix` ends `succeeded` with a `FixPlan` row `awaiting_approval`. Approval creates a separate `implement_fix` run. Both carry `findingId` and the reviewed `commitSha`. A plan waiting for days doesn't use up the requester's active-run slots.
+- **Edits happen in our sandbox code.** The agent keeps the read-only tools (Read, Grep, Glob, Agent). It ends its answer with one JSON block of exact edits (`replace`, `create`, `delete`). The sandbox entry point, which is our code, applies them to the verified `/work/repo` and emits the change set. Nothing outside the sandbox reads repository content.
+- **The API pushes, never the worker.** The worker only has the `contents: read` source token. A new internal route takes the change set. The API mints a one-repository token with exactly `contents: write` and `pull_requests: write`, creates blobs, a tree, a commit on the reviewed commit, a **new** branch `agent-console/fix-<runId>`, and a **draft** PR. It revokes the token in a `finally`.
+- **No GitHub App permission change.** `installation-rules.ts` already requires both. `workflows` is absent, so GitHub refuses commits that touch `.github/workflows`.
+- **Write allowlist** in `guardedFetch`: only token calls, blobs, trees, commits, a ref create under `refs/heads/agent-console/`, and a PR create. Merge, ref updates and deletes, auto-merge and GraphQL are refused before they are sent.
+- **Separation of duties.** The user who started the plan run can't approve it (403 `self_approval_forbidden`). The setting `APPROVAL_SEPARATION_OF_DUTIES` (default `true`) turns it off; the audit row then records `selfApproved: true`. The requester may reject their own plan.
+- **Finding status.** `open` → `fixing` on Fix it. Back to `open` when the plan fails, is rejected or expires, when the implement run fails, or when the PR is closed unmerged. `fixed` when the PR is merged.
+- **Base commit:** the reviewed commit. The PR targets the default branch at publish time.
+- **PR and commit text come only from our data.** No model text, so nothing can @mention, link or use a closing keyword.
+- **Limits.** `plan_fix`: 30 turns, $2, 15 minutes. `implement_fix`: 60 turns, $5, 30 minutes. Change sets: at most 20 files, 256 KB each, 1 MB in all, UTF-8 text without NUL. Both count in the daily budgets.
+- **Plans expire** after 7 days (the sweeper).
+- **Draft PRs only.** If GitHub refuses a draft, the run fails (`publish_failed`).
+- **Tests aren't run in the sandbox** (no Bash). The PR's CI is the test.
+- **Denied paths:** `.github/**`, `.claude/**`, `**/CLAUDE.md`, `.gitmodules`, `.gitattributes`, `.mcp.json`, anything in `.git`. One shared function, `changePathProblem`, applied in the sandbox, the worker and the API.
+
+## Steps (one PR each, about 10 files)
+
+1. **5a-1** Contracts and schema (migration `fix_flow`: `plan_fix`, `implement_fix`, `publish_failed`, `FixPlan`, `Approval`, `FixChange`), shared `fixes.ts`, audit actions, allowed stages. This PR.
+2. **5a-2** Fix it and plans in the API: `POST /findings/:id/fix`, plan stored on success, `GET /runs/:id/fix`, finding status.
+3. **5a-3** Approve and reject: the `fixes` module, the setting, the plan expiry in the sweeper.
+4. **5a-4** GitHub write client with the allowlist.
+5. **5a-5** Change-set intake, publishing and PR linking; webhooks set `fixed` or `open`.
+6. **5b-1** Sandbox and broker: `plan-fix.md`, `implement-fix.md`, the edit applier, the new types.
+7. **5b-2** Worker: plan and implement paths, sending the change set.
+8. **5c-1** Web: Fix it, the plan panel, Approve and Reject.
+9. **5c-2** Web: the implementation run, the PR card with CI status.
+10. **5c-3** Acceptance e2e (GitHub faked, including rejecting a plan, self-approval refused, no merge call) and docs.
+
+## Security rules
+
+- Approvals are made only through session routes with approver roles. No `/internal` route writes `Approval` or `FixPlan.status`; a test scans the routes.
+- The write token lives only in the API process for one publish, narrowed to one repository and two permissions, revoked in a `finally`, never logged or sent to the worker.
+- The worker and the API never call a merge endpoint; a lint test checks it.
+- Plan text, summaries and paths are untrusted: React text nodes only, never in PR text, `href` or `title`. The plan reaches the implement sandbox as fenced JSON data after the fixed task text.
+- The change set is validated three times with the same rules: in the sandbox, in the worker and in the API.
+
+## Risks and human-owned prerequisites
+
+- **HIGH, accepted with a prerequisite:** the target repository's CI runs agent-written code on a branch in the same repository, with that repository's secrets. Blocking `.github/**` doesn't stop edits to scripts, tests or `package.json`. Every connected repository must keep its secrets behind GitHub environments with required reviewers, or out of branch and PR workflows.
+- Branch protection on the default branch (require a PR and a review, no bypass for the App) is the only thing stopping a merge from the GitHub UI. The App can't check it.
+- Draft PRs on private repositories need a paid GitHub plan.
+- A crash between creating the branch and opening the PR leaves an orphan `agent-console/*` branch. It is audited; nothing deletes it.
+
+## Out of scope
+
+Running tests or a review inside the sandbox; Edit, Write or Bash tools for the agent; updating a PR after review comments; regenerating a plan with feedback; deleting branches; the Phase 6 deployment view; diffs in the UI.

@@ -1,0 +1,145 @@
+import {
+  ApprovePlanRequestSchema,
+  ChangeEditSchema,
+  ChangeSetSchema,
+  changePathProblem,
+  FixPlanResultSchema,
+  ImplementResultSchema,
+  MAX_CHANGE_FILE_BYTES,
+  MAX_CHANGE_FILES,
+  RejectPlanRequestSchema,
+} from "./fixes";
+
+describe("changePathProblem", () => {
+  it.each(["a.ts", "src/app/main.ts", "docs/.github-notes.md", "dir/.gitignore", "a b/c d.txt"])(
+    "accepts %s",
+    (path) => {
+      expect(changePathProblem(path)).toBeNull();
+    },
+  );
+
+  it.each([
+    ["an empty path", ""],
+    ["an absolute path", "/etc/passwd"],
+    ["a .. segment", "src/../../etc/passwd"],
+    ["a leading ..", "../x"],
+    ["a . segment", "src/./a.ts"],
+    ["an empty segment", "src//a.ts"],
+    ["a trailing slash", "src/"],
+    ["a backslash", "src\\a.ts"],
+    ["a newline", "a\nb.ts"],
+    ["a NUL", "a\u0000b.ts"],
+    ["a bidi override", "a\u202Eb.ts"],
+    ["a line separator", "a\u2028b.ts"],
+    ["a decomposed é (not NFC)", "cafe\u0301.ts"],
+    ["a .git directory", ".git/config"],
+    ["a nested .GIT directory", "sub/.GIT/hooks/pre-commit"],
+    ["workflows", ".github/workflows/ci.yml"],
+    ["workflows in mixed case", ".GitHub/Workflows/ci.yml"],
+    ["any .github file", ".github/CODEOWNERS"],
+    [".claude settings", ".claude/settings.json"],
+    ["CLAUDE.md at the root", "CLAUDE.md"],
+    ["a nested claude.md in any case", "pkg/Claude.MD"],
+    [".gitmodules", ".gitmodules"],
+    [".gitattributes", ".GitAttributes"],
+    [".mcp.json", ".mcp.json"],
+    ["a path over 1,024 bytes", `${"a/".repeat(600)}x`],
+  ])("refuses %s", (_, path) => {
+    expect(changePathProblem(path)).not.toBeNull();
+  });
+});
+
+describe("ChangeEditSchema", () => {
+  it("takes the three kinds, and nothing else added", () => {
+    expect(
+      ChangeEditSchema.safeParse({ kind: "replace", path: "a.ts", oldText: "a", newText: "b" })
+        .success,
+    ).toBe(true);
+    expect(ChangeEditSchema.safeParse({ kind: "create", path: "n.ts", content: "" }).success).toBe(
+      true,
+    );
+    expect(ChangeEditSchema.safeParse({ kind: "delete", path: "d.ts" }).success).toBe(true);
+    expect(ChangeEditSchema.safeParse({ kind: "delete", path: "d.ts", extra: 1 }).success).toBe(
+      false,
+    );
+    expect(ChangeEditSchema.safeParse({ kind: "chmod", path: "d.ts" }).success).toBe(false);
+  });
+
+  it("refuses a hostile path, an empty oldText and text with a NUL", () => {
+    expect(ChangeEditSchema.safeParse({ kind: "delete", path: "../x" }).success).toBe(false);
+    expect(
+      ChangeEditSchema.safeParse({ kind: "replace", path: "a", oldText: "", newText: "b" }).success,
+    ).toBe(false);
+    expect(
+      ChangeEditSchema.safeParse({ kind: "create", path: "a", content: "x\u0000y" }).success,
+    ).toBe(false);
+  });
+});
+
+describe("ImplementResultSchema and FixPlanResultSchema", () => {
+  it("need at least one edit, and a text", () => {
+    expect(ImplementResultSchema.safeParse({ summary: "s", edits: [] }).success).toBe(false);
+    expect(FixPlanResultSchema.safeParse({ summary: "s", text: "", files: [] }).success).toBe(
+      false,
+    );
+    expect(
+      FixPlanResultSchema.safeParse({ summary: "s", text: "t", files: ["a.ts"] }).success,
+    ).toBe(true);
+  });
+});
+
+describe("ChangeSetSchema", () => {
+  const file = (path: string, over: object = {}) => ({
+    path,
+    action: "modify" as const,
+    mode: "100644" as const,
+    content: "x",
+    ...over,
+  });
+
+  it("takes a change set", () => {
+    const set = {
+      summary: "s",
+      files: [file("a.ts"), file("b.ts", { action: "delete", content: undefined })],
+    };
+    expect(ChangeSetSchema.safeParse(set).success).toBe(true);
+  });
+
+  it.each([
+    ["a delete with content", [file("a.ts", { action: "delete" })]],
+    ["a modify without content", [file("a.ts", { content: undefined })]],
+    ["a path twice", [file("a.ts"), file("a.ts")]],
+    ["a path twice in another case", [file("a.ts"), file("A.TS")]],
+    ["a bad mode", [file("a.ts", { mode: "120000" })]],
+    ["a denied path", [file(".github/workflows/x.yml")]],
+    ["no files", []],
+    ["too many files", Array.from({ length: MAX_CHANGE_FILES + 1 }, (_, i) => file(`f${i}.ts`))],
+    ["a file over 256 KB", [file("a.ts", { content: "x".repeat(MAX_CHANGE_FILE_BYTES + 1) })]],
+    [
+      "more than 1 MB in all",
+      Array.from({ length: 5 }, (_, i) =>
+        file(`f${i}.ts`, { content: "x".repeat(MAX_CHANGE_FILE_BYTES) }),
+      ),
+    ],
+  ])("refuses %s", (_, files) => {
+    expect(ChangeSetSchema.safeParse({ summary: "s", files }).success).toBe(false);
+  });
+});
+
+describe("the approval bodies", () => {
+  it("take only their own fields", () => {
+    expect(ApprovePlanRequestSchema.safeParse({}).success).toBe(true);
+    expect(ApprovePlanRequestSchema.safeParse({ comment: "ok" }).success).toBe(true);
+    expect(ApprovePlanRequestSchema.safeParse({ comment: "ok", role: "admin" }).success).toBe(
+      false,
+    );
+  });
+
+  it("need a reason to reject, of at least 10 characters once trimmed", () => {
+    expect(RejectPlanRequestSchema.safeParse({}).success).toBe(false);
+    expect(RejectPlanRequestSchema.safeParse({ reason: "  short   " }).success).toBe(false);
+    expect(RejectPlanRequestSchema.safeParse({ reason: "  this is a real reason  " }).success).toBe(
+      true,
+    );
+  });
+});
