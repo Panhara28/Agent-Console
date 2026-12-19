@@ -205,6 +205,8 @@ export class JobsService {
       });
       // An explanation reads what was reviewed, not what the branch holds now.
       const commitSha = job.type === "explain_finding" ? job.run.commitSha : null;
+      // Never fall back to the branch head; the run is created with its commit.
+      if (job.type === "explain_finding" && !commitSha) return "source_unavailable" as const;
       return { repository: job.run.repository, commitSha };
     });
     if (typeof claimed === "string") throw conflict(claimed);

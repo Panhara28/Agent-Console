@@ -136,9 +136,13 @@ UPDATE `Job` SET `failureReason` = 'repository_disabled' WHERE `failureReason` I
 
 Run it again once the old version is up and the new one has stopped: until then, the new one can still write these values. The audit log keeps the real reason. The enum values themselves can stay.
 
-**Explanations (migration `explain_finding`).** Adds the table `FindingExplanation`, the column `Run.findingId` and the value `explain_finding` to `Run.type` and `Job.type`. Order: run the migration, **re-run the app user's grants** (see "Database users"), then deploy the API. Until the worker can run explanations, such a job fails at once and costs nothing. Rolling back the API: an older version answers an error for every page of `GET /runs` that contains an explanation run, so a human must delete or relabel those rows first. The new column and table can stay.
+**Explanations (migration `explain_finding`).** Adds the table `FindingExplanation`, the column `Run.findingId` and the value `explain_finding` to `Run.type` and `Job.type`. Order: run the migration, **re-run the app user's grants** (see "Database users"), **deploy the worker, then the API**. The new worker works with the old API, and it fails an explanation at once, at no cost, until it can run one. An older worker can't read such a job: it would hang until its lease ran out, and count its whole $1 cap towards the daily budgets. Rolling back the API: an older version answers an error for every page of `GET /runs` that contains an explanation run, so a human must relabel those rows first. End the unfinished ones before relabelling them, or the old worker would run them as reviews. Stop the API before this, so that no new ones appear. Relabelled rows are not real reviews; only the audit log tells them apart. The new column and table can stay.
 
 ```sql
+UPDATE `Job` SET `status` = 'failed', `failureReason` = 'not_started', `finishedAt` = NOW(3)
+  WHERE `type` = 'explain_finding' AND `status` IN ('queued', 'running');
+UPDATE `Run` SET `status` = 'failed', `finishedAt` = NOW(3)
+  WHERE `type` = 'explain_finding' AND `status` IN ('queued', 'running');
 UPDATE `Run` SET `type` = 'security_review', `findingId` = NULL WHERE `type` = 'explain_finding';
 UPDATE `Job` SET `type` = 'security_review' WHERE `type` = 'explain_finding';
 ```
