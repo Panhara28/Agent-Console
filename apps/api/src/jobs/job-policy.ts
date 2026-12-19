@@ -1,3 +1,4 @@
+import { LOG_RETENTION_DAYS } from "@agent-console/shared";
 import type { JobLimits } from "@agent-console/shared";
 
 /** What one security review may use. The gateway and the worker enforce these (PR 3c to 3e). */
@@ -18,7 +19,7 @@ export const REQUEUE_AFTER_MS = 60_000;
 export const START_DEADLINE_MS = 2 * 3600_000;
 
 /** A job's events and raw answer are deleted this long after it ended. Findings and audit stay. */
-export const JOB_LOG_RETENTION_MS = 30 * 24 * 3600_000;
+export const JOB_LOG_RETENTION_MS = LOG_RETENTION_DAYS * 24 * 3600_000;
 
 export const MAX_ACTIVE_REVIEWS_PER_USER = 3;
 export const MAX_REVIEWS_PER_USER_PER_HOUR = 10;

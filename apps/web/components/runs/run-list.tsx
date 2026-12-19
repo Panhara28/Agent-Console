@@ -1,6 +1,7 @@
 "use client";
 
 import { RUN_STATUSES, type RunStatus } from "@agent-console/shared";
+import Link from "next/link";
 import { useState } from "react";
 import { ListState } from "@/components/list-state";
 import { StatusBadge } from "@/components/status-badge";
@@ -82,7 +83,9 @@ export function RunList() {
               {runs.map((run) => (
                 <TableRow key={run.id}>
                   <TableCell className="font-medium">
-                    {run.repository.owner}/{run.repository.name}
+                    <Link className="underline-offset-4 hover:underline" href={`/runs/${run.id}`}>
+                      {run.repository.owner}/{run.repository.name}
+                    </Link>
                   </TableCell>
                   <TableCell className="capitalize">{words(run.type)}</TableCell>
                   <TableCell>

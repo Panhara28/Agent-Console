@@ -124,29 +124,31 @@ export function RepositoryList() {
                       <StatusBadge status={repository.disabledAt ? "disabled" : "active"} />
                     </TableCell>
                     <TableCell>{formatDateTime(repository.createdAt)}</TableCell>
-                    <TableCell className="flex justify-end gap-2">
-                      {isAdmin && !repository.disabledAt && (
+                    <TableCell>
+                      <div className="flex justify-end gap-2">
+                        {isAdmin && !repository.disabledAt && (
+                          <Button
+                            size="sm"
+                            variant={confirming === repository.id ? "destructive" : "ghost"}
+                            disabled={disable.isPending}
+                            onClick={() =>
+                              confirming === repository.id
+                                ? disable.mutate(repository.id)
+                                : setConfirming(repository.id)
+                            }
+                          >
+                            {confirming === repository.id ? "Confirm disable" : "Disable"}
+                          </Button>
+                        )}
                         <Button
                           size="sm"
-                          variant={confirming === repository.id ? "destructive" : "ghost"}
-                          disabled={disable.isPending}
-                          onClick={() =>
-                            confirming === repository.id
-                              ? disable.mutate(repository.id)
-                              : setConfirming(repository.id)
-                          }
+                          disabled={!!startReason(repository) || review.isPending}
+                          title={startReason(repository)}
+                          onClick={() => review.mutate(repository.id)}
                         >
-                          {confirming === repository.id ? "Confirm disable" : "Disable"}
+                          Run security review
                         </Button>
-                      )}
-                      <Button
-                        size="sm"
-                        disabled={!!startReason(repository) || review.isPending}
-                        title={startReason(repository)}
-                        onClick={() => review.mutate(repository.id)}
-                      >
-                        Run security review
-                      </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}

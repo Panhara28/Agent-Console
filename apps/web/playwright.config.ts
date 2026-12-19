@@ -9,6 +9,7 @@ const apiURL = `http://127.0.0.1:${Number(process.env.WEB_E2E_API_PORT ?? 4190)}
 // Shared with the stack and the test workers, which inherit this process's environment.
 process.env.E2E_API_URL = apiURL;
 process.env.E2E_WEB_URL = baseURL;
+process.env.E2E_WORKER_TOKEN ??= randomBytes(24).toString("hex");
 process.env.E2E_ADMIN_EMAIL ??= `admin-${randomBytes(8).toString("hex")}@example.test`;
 process.env.E2E_ADMIN_PASSWORD ??= `pw-${randomBytes(16).toString("hex")}`;
 

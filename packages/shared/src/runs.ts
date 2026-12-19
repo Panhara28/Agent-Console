@@ -96,3 +96,6 @@ export type RunPage = z.infer<typeof RunPageSchema>;
 export const REVIEW_ALREADY_ACTIVE = "review_already_active" as const;
 /** `code` of the 429 when the user has too many active reviews, or started too many recently. */
 export const REVIEW_LIMIT_REACHED = "review_limit_reached" as const;
+
+/** A run's log is deleted this long after it was written. */
+export const LOG_RETENTION_DAYS = 30;
