@@ -38,7 +38,7 @@ const ChangePathSchema = z.string().superRefine((path, context) => {
 // characters. Line breaks and tabs are fine.
 const HIDING =
   // eslint-disable-next-line no-control-regex -- the point is to refuse control characters
-  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\u200b\u2028\u2029\u2060-\u2064\ufeff]/u;
 const planText = (max: number) =>
   untrustedText(max).refine((text) => !HIDING.test(text), "has a control or direction character");
 
