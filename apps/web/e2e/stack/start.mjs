@@ -67,8 +67,12 @@ const { PrismaService } = createRequire(`${apiDir}/package.json`)(
 );
 const prisma = new PrismaService(env.DATABASE_URL);
 const leftOver = { status: "failed", finishedAt: new Date() };
-await prisma.job.updateMany({ data: { ...leftOver, costUsd: 0, costFinal: true } });
-await prisma.run.updateMany({ data: leftOver });
+const unfinished = { status: { in: ["queued", "running"] } };
+await prisma.job.updateMany({
+  where: unfinished,
+  data: { ...leftOver, costUsd: 0, costFinal: true },
+});
+await prisma.run.updateMany({ where: unfinished, data: leftOver });
 await prisma.$disconnect();
 
 execFileSync("node", ["dist/cli/create-admin.js"], {
