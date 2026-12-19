@@ -9,6 +9,7 @@ import {
 import {
   type AgentFinding,
   AgentFindingSchema,
+  type ExplanationResult,
   type FailureReason,
   type JobConflictCode,
   type JobEvent,
@@ -74,6 +75,19 @@ const JOB_SELECT = {
   timeLimitSeconds: true,
   run: {
     select: {
+      commitSha: true,
+      findingId: true,
+      finding: {
+        select: {
+          severity: true,
+          category: true,
+          file: true,
+          line: true,
+          title: true,
+          exploitScenario: true,
+          fix: true,
+        },
+      },
       repository: {
         select: {
           id: true,
@@ -95,7 +109,7 @@ type Refusal = "user_disabled" | "user_role_lost";
 const NO_USAGE: JobUsage = { turns: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 };
 
 type Outcome =
-  | { status: "succeeded"; usage: JobUsage }
+  | { status: "succeeded"; usage: JobUsage; explanation?: ExplanationResult }
   | { status: "failed"; reason: FailureReason; usage?: JobUsage; rawResult?: string };
 
 /**
@@ -161,6 +175,7 @@ export class JobsService {
             maxCostUsd: job.maxCostUsd.toNumber(),
             timeLimitSeconds: job.timeLimitSeconds,
           },
+          ...(job.run.finding ? { finding: job.run.finding } : {}),
         };
       },
       true,
@@ -188,11 +203,15 @@ export class JobsService {
         data: { sourceTokenIssuedAt: now },
         select: { id: true },
       });
-      return job.run.repository;
+      // An explanation reads what was reviewed, not what the branch holds now.
+      const commitSha = job.type === "explain_finding" ? job.run.commitSha : null;
+      // Never fall back to the branch head; the run is created with its commit.
+      if (job.type === "explain_finding" && !commitSha) return "source_unavailable" as const;
+      return { repository: job.run.repository, commitSha };
     });
     if (typeof claimed === "string") throw conflict(claimed);
 
-    const source = await this.mint(claimed);
+    const source = await this.mint(claimed.repository, claimed.commitSha);
     try {
       // The job may have ended, or the repository may have been disabled, during the GitHub calls.
       const problem = await this.withJob(jobId, async (tx, job) => {
@@ -267,7 +286,7 @@ export class JobsService {
             tx,
             job,
             payload.outcome === "succeeded"
-              ? { status: "succeeded", usage: payload.usage }
+              ? { status: "succeeded", usage: payload.usage, explanation: payload.explanation }
               : {
                   status: "failed",
                   reason: payload.reason,
@@ -416,6 +435,9 @@ export class JobsService {
   private async store(tx: Tx, job: LockedJob, events: readonly JobEvent[]): Promise<void> {
     if (events.length === 0) return;
     for (const event of events) {
+      if (event.type === "finding" && job.type !== "security_review") {
+        throw new BadRequestException("This run reports no findings");
+      }
       if (event.type !== "stage_changed") continue;
       if (!ALLOWED_STAGES[job.type].includes(event.payload.stage)) {
         throw new BadRequestException("This run doesn't have that stage");
@@ -447,7 +469,17 @@ export class JobsService {
   ): Promise<void> {
     let outcome = reported;
     let saved = 0;
-    if (outcome.status === "succeeded") {
+    if (outcome.status === "succeeded" && job.type === "explain_finding") {
+      const { findingId } = job.run;
+      if (!findingId || !outcome.explanation) {
+        outcome = { status: "failed", reason: "invalid_output", usage: outcome.usage };
+      } else {
+        await tx.findingExplanation.create({
+          data: { findingId, runId: job.runId, ...outcome.explanation },
+          select: { id: true },
+        });
+      }
+    } else if (outcome.status === "succeeded") {
       const findings = await this.reportedFindings(tx, job.id);
       if (findings === null) {
         outcome = { status: "failed", reason: "invalid_output", usage: outcome.usage };
@@ -520,13 +552,17 @@ export class JobsService {
     return rows.length;
   }
 
-  private async mint(repository: LockedJob["run"]["repository"]): Promise<SourceToken> {
+  private async mint(
+    repository: LockedJob["run"]["repository"],
+    commitSha: string | null,
+  ): Promise<SourceToken> {
     try {
       return await this.github.createSourceToken({
         installationId: Number(repository.installationId),
         repositoryId: Number(repository.githubRepoId),
         owner: repository.owner,
         name: repository.name,
+        ...(commitSha ? { commitSha } : {}),
       });
     } catch (err) {
       if (!(err instanceof GitHubError)) throw err;
@@ -540,7 +576,7 @@ export class JobsService {
 function publicPayload(event: JobEvent): Prisma.InputJsonObject {
   if (event.type !== "job_finished") return event.payload;
   const { payload } = event;
-  // An explanation (from a later change) and the raw answer are kept out of the events.
+  // The explanation and the raw answer are stored in their own places.
   if (payload.outcome === "succeeded") return { outcome: payload.outcome, usage: payload.usage };
   const { outcome, reason, usage } = payload;
   return { outcome, reason, usage };

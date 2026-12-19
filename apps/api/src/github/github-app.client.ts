@@ -257,6 +257,8 @@ export class GitHubAppClient {
     repositoryId: number;
     owner: string;
     name: string;
+    /** The commit to read; the default branch's head when not given. */
+    commitSha?: string;
   }): Promise<SourceToken> {
     const { installationId, repositoryId, owner, name } = repository;
     const installation = await this.findInstallation(owner, name);
@@ -297,18 +299,22 @@ export class GitHubAppClient {
       ) {
         throw new GitHubError("mismatch");
       }
-      const { data: ref } = await this.request("GET /repos/{owner}/{repo}/git/ref/{ref}", {
-        owner,
-        repo: name,
-        ref: `heads/${found.default_branch}`,
-        headers: { authorization: `bearer ${token}` },
-      });
+      let { commitSha } = repository;
+      if (commitSha === undefined) {
+        const { data: ref } = await this.request("GET /repos/{owner}/{repo}/git/ref/{ref}", {
+          owner,
+          repo: name,
+          ref: `heads/${found.default_branch}`,
+          headers: { authorization: `bearer ${token}` },
+        });
+        commitSha = BranchRefSchema.parse(ref).object.sha;
+      }
       return {
         token,
         expiresAt: issued.expiresAt,
         owner: found.owner.login,
         name: found.name,
-        commitSha: BranchRefSchema.parse(ref).object.sha,
+        commitSha,
       };
     } catch (err) {
       if (token !== undefined) await this.revokeToken(token);
