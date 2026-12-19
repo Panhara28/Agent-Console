@@ -24,6 +24,7 @@ export const AuditActionSchema = z.enum([
   "job.started",
   "job.source_token_issued",
   "job.finished",
+  "finding.ignored",
 ]);
 export type AuditAction = z.infer<typeof AuditActionSchema>;
 

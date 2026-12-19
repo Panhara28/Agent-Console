@@ -170,3 +170,8 @@ A human changes these in the env example file (the agent can't edit it):
 ## Dependencies
 
 - [ ] Remove the `effect` override from `pnpm-workspace.yaml` when a stable Prisma release depends on effect ≥3.22.x. (Prisma 7.10.1 pins effect 3.20.0, which has GHSA-7589-6fvf-x4pw; the override pins 3.22.6.)
+
+## Phase 4 (from the 4a-3 security review)
+
+- [ ] LOW: an approver can ignore findings from a review they started. Decide with Phase 5's separation of duties whether that needs a second person, at least for critical and high findings.
+- [ ] INFO: `GET /findings` has no index for its filters with id order. Consider `(repositoryId, id)` when the Findings page ships (a schema change, so it needs approval).

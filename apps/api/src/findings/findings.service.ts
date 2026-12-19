@@ -1,0 +1,61 @@
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
+import type { AllFindingsQuery, Finding, FindingPage } from "@agent-console/shared";
+import { isApproverRole } from "../access/access.decorators";
+import { AuditService } from "../audit/audit.service";
+import type { ClientInfo } from "../common/http";
+import { PrismaService } from "../prisma/prisma.service";
+import { lockUser } from "../users/admin-lock";
+import { FINDING_SELECT, findingPage, toFinding } from "./finding-records";
+
+@Injectable()
+export class FindingsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+  ) {}
+
+  list(query: AllFindingsQuery): Promise<FindingPage> {
+    return findingPage(this.prisma, query, "desc");
+  }
+
+  async get(id: string): Promise<Finding> {
+    const row = await this.prisma.finding.findUnique({ where: { id }, select: FINDING_SELECT });
+    if (!row) throw new NotFoundException("Finding not found");
+    return toFinding(row);
+  }
+
+  /** Accepts the risk of an open finding. The reason is kept in the audit log. */
+  async ignore(id: string, reason: string, userId: string, client: ClientInfo): Promise<Finding> {
+    return this.prisma.$transaction(async (tx) => {
+      // The role may have changed since the access guard read it.
+      const user = await lockUser(tx, userId);
+      if (!user || user.disabledAt !== null || !isApproverRole(user.role)) {
+        throw new ForbiddenException();
+      }
+      // Only an open finding changes, so two requests can't both record a reason.
+      const { count } = await tx.finding.updateMany({
+        where: { id, status: "open" },
+        data: { status: "ignored" },
+      });
+      const row = await tx.finding.findUnique({ where: { id }, select: FINDING_SELECT });
+      if (!row) throw new NotFoundException("Finding not found");
+      if (count === 0) throw new ConflictException("Only an open finding can be ignored");
+      await this.audit.record(
+        {
+          actor: { type: "user", id: userId },
+          action: "finding.ignored",
+          target: { type: "finding", id },
+          metadata: { repositoryId: row.repositoryId, runId: row.runId, reason },
+          ...client,
+        },
+        tx,
+      );
+      return toFinding(row);
+    });
+  }
+}

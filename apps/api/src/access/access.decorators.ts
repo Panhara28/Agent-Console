@@ -32,6 +32,13 @@ export const WorkerOnly = () => SetMetadata(ACCESS_RULE, { kind: "worker" } sati
 /** Roles allowed on operator routes: approvers and admins can do everything operators can. */
 export const OPERATOR_ROLES = ["operator", "approver", "admin"] as const satisfies readonly Role[];
 
+/** Roles that may approve, or accept a risk by ignoring a finding. */
+export const APPROVER_ROLES = ["approver", "admin"] as const satisfies readonly Role[];
+
+export function isApproverRole(role: Role): boolean {
+  return (APPROVER_ROLES as readonly Role[]).includes(role);
+}
+
 /** Whether a role may start reviews. */
 export function isOperatorRole(role: Role): boolean {
   return (OPERATOR_ROLES as readonly Role[]).includes(role);

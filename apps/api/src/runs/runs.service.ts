@@ -11,7 +11,6 @@ import {
 import {
   type FindingListQuery,
   type FindingPage,
-  FindingPageSchema,
   REVIEW_ALREADY_ACTIVE,
   REVIEW_LIMIT_REACHED,
   type Run,
@@ -25,6 +24,7 @@ import { AuditService } from "../audit/audit.service";
 import type { ClientInfo } from "../common/http";
 import { APP_CONFIG } from "../config/config.module";
 import type { AppConfig } from "../config/env";
+import { findingPage } from "../findings/finding-records";
 import type { Prisma } from "../generated/prisma/client";
 import { GitHubAppClient } from "../github/github-app.client";
 import { type IdempotentResponse, IdempotencyService } from "../idempotency/idempotency.service";
@@ -162,34 +162,7 @@ export class RunsService {
   async findings(runId: string, query: FindingListQuery): Promise<FindingPage> {
     const run = await this.prisma.run.findUnique({ where: { id: runId }, select: { id: true } });
     if (!run) throw new NotFoundException("Run not found");
-    const rows = await this.prisma.finding.findMany({
-      where: {
-        runId,
-        ...(query.cursor ? { id: { gt: query.cursor } } : {}),
-        ...(query.severity ? { severity: query.severity } : {}),
-        ...(query.status ? { status: query.status } : {}),
-      },
-      orderBy: { id: "asc" },
-      take: query.limit + 1,
-      select: {
-        id: true,
-        runId: true,
-        severity: true,
-        category: true,
-        file: true,
-        line: true,
-        title: true,
-        exploitScenario: true,
-        fix: true,
-        status: true,
-        createdAt: true,
-      },
-    });
-    const page = rows.slice(0, query.limit);
-    return FindingPageSchema.parse({
-      items: page.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() })),
-      nextCursor: rows.length > query.limit ? (page.at(-1)?.id ?? null) : null,
-    });
+    return findingPage(this.prisma, { ...query, runId }, "asc");
   }
 
   /** Runs under the locks on the user and the repository, so the counts can't be raced. */
