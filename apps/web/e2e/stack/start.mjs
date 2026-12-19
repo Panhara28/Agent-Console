@@ -1,6 +1,6 @@
 // The e2e stack: the real API on a test database, one admin, and the built web app.
 import { execFileSync, spawn } from "node:child_process";
-import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
@@ -36,7 +36,8 @@ const env = {
   NEXT_PUBLIC_API_URL: apiUrl.origin,
   // Agent jobs and the GitHub App are on, with throwaway values: fake-github.mjs answers every
   // call to GitHub, and no worker runs.
-  WORKER_API_TOKEN: randomBytes(24).toString("hex"),
+  // The tests act as the worker with it (see playwright.config.ts).
+  WORKER_API_TOKEN: required("E2E_WORKER_TOKEN"),
   GITHUB_APP_ID: "12345",
   GITHUB_APP_SLUG: "agent-console-e2e",
   GITHUB_APP_PRIVATE_KEY_BASE64: Buffer.from(

@@ -62,12 +62,15 @@ export function createApiClient({ baseUrl, fetch: send, lock = browserLock }: Ap
     path: string,
     body?: object,
     extra: Record<string, string> = {},
+    signal?: AbortSignal,
   ): Promise<Response> {
     const call = () =>
       (send ?? fetch)(`${baseUrl}${path}`, {
         method,
         credentials: "include",
         cache: "no-store",
+        signal,
+        headers: extra,
         ...(body
           ? {
               headers: { "Content-Type": "application/json", ...extra },
@@ -99,6 +102,10 @@ export function createApiClient({ baseUrl, fetch: send, lock = browserLock }: Ap
   return {
     async get<T>(path: string, schema: z.ZodType<T>): Promise<T> {
       return schema.parse(await (await request("GET", path)).json());
+    },
+    /** A response whose body is read as it arrives. */
+    async stream(path: string, headers: Record<string, string>, signal: AbortSignal) {
+      return request("GET", path, undefined, headers, signal);
     },
     async post(
       path: string,
