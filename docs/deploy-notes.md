@@ -147,6 +147,8 @@ UPDATE `Run` SET `type` = 'security_review', `findingId` = NULL WHERE `type` = '
 UPDATE `Job` SET `type` = 'security_review' WHERE `type` = 'explain_finding';
 ```
 
+**Running explanations (4b-2).** Rebuild the sandbox image (it has a new task file, `explain-finding.md`), then deploy the broker **with the new image's digest in `SANDBOX_IMAGE`** (the broker only takes a pinned digest, and the old image refuses the new job type), then the worker. The broker and the image accept `explain_finding` before the worker sends one; a new worker with an old broker has its explanation jobs refused by the broker (a 400), which fails them as `sandbox_error`. Rolling back the worker to the version before this step makes it refuse explanation jobs again, at no cost. Nothing else changes: the tools are the same read-only list, and the finding reaches the sandbox only as JSON in its stdin, never as a broker or Docker argument; inside the sandbox it is part of the prompt argument to `claude`, after the fixed task text.
+
 **Configuration.** Leave `WORKER_API_TOKEN` empty until the sandbox is approved (PR 3e): empty turns agent jobs off. Later, generate it with `openssl rand -hex 32` and give it only to `api` and `worker`. The API accepts one value at a time, so a change interrupts running jobs: wait until none is running.
 
 The worker also needs `WORKER_API_URL`, the API's origin on the private network (`http://api:4000` in Compose), `REDIS_URL` with its own restricted Redis user, and `NODE_ENV=production`. Give it nothing else: with jobs on, it refuses to start if its environment has a database, GitHub App, webhook or Anthropic secret. Today every service shares one environment file, so split it first (see `docs/follow-ups.md`).

@@ -1,5 +1,6 @@
 import {
   type AgentFinding,
+  type ExplanationResult,
   type JobUsage,
   MAX_RAW_RESULT_BYTES,
   type StartJobResponse,
@@ -13,12 +14,17 @@ import {
   type AgentRunner,
   NO_USAGE,
 } from "../agent/agent-runner.js";
-import { parseReviewResult } from "../agent/review-result.js";
+import { parseExplanationResult, parseReviewResult } from "../agent/review-result.js";
 import type { Log } from "../log.js";
 import { type GitHubSource, type Source, SourceError } from "../source/github-source.js";
 import { cutToJsonBytes } from "../text.js";
 import { type ApiClient, ApiConflictError, ApiUnavailableError } from "./api-client.js";
-import { fitsInRequest, JobReporter, type ReporterTimes } from "./job-reporter.js";
+import {
+  explanationFitsInRequest,
+  fitsInRequest,
+  JobReporter,
+  type ReporterTimes,
+} from "./job-reporter.js";
 
 /** How long a stopped runner may take to destroy its sandbox before the job is reported anyway. */
 export const STOP_GRACE_MS = 5_000;
@@ -42,7 +48,7 @@ export interface JobDependencies {
 
 type StopReason = "time_limit" | "turn_limit" | "lost" | "shutdown";
 type Outcome =
-  | { ok: true; findings: AgentFinding[]; usage: JobUsage }
+  | { ok: true; findings: AgentFinding[]; explanation?: ExplanationResult; usage: JobUsage }
   | { ok: false; reason: WorkerFailureReason; detail: string; usage: JobUsage; rawResult?: string };
 
 /** The job was told to stop, so its result no longer matters. */
@@ -107,16 +113,7 @@ class JobRun {
     let outcome: Outcome | null;
     try {
       this.reporter.stage("security_review");
-      // Running anything else as a review would answer the wrong question and cost money.
-      outcome =
-        this.job.type === "security_review"
-          ? await this.review()
-          : {
-              ok: false,
-              reason: "agent_error",
-              detail: "This worker can't run this kind of job yet.",
-              usage: { ...NO_USAGE, costFinal: true },
-            };
+      outcome = await this.run();
       if (this.stopReason === "lost") outcome = null;
     } catch (err) {
       outcome = this.stopReason === "lost" ? null : this.failure(err);
@@ -134,7 +131,11 @@ class JobRun {
     }
     const reported = await this.reporter.finish(
       outcome.ok
-        ? { outcome: "succeeded", usage: outcome.usage }
+        ? {
+            outcome: "succeeded",
+            usage: outcome.usage,
+            ...(outcome.explanation === undefined ? {} : { explanation: outcome.explanation }),
+          }
         : {
             outcome: "failed",
             reason: outcome.reason,
@@ -151,13 +152,27 @@ class JobRun {
     });
   }
 
-  private async review(): Promise<Outcome> {
+  /** Running one kind of job as another would answer the wrong question and cost money. */
+  private run(): Promise<Outcome> {
+    const { type, finding } = this.job;
+    if (type === "security_review" && finding === undefined) return this.review();
+    if (type === "explain_finding" && finding !== undefined) return this.review(finding);
+    return Promise.resolve({
+      ok: false,
+      reason: "agent_error",
+      detail: "This worker can't run this job.",
+      usage: { ...NO_USAGE, costFinal: true },
+    });
+  }
+
+  /** A security review, or with a finding the explanation of that finding. */
+  private async review(explain?: AgentFinding): Promise<Outcome> {
     const source = await this.getSource();
     this.reporter.log(
       "worker",
       `Downloaded commit ${source.commitSha}: ${source.entries.length} files, ${source.tarball.length} bytes compressed.`,
     );
-    const result = await this.runAgent(source);
+    const result = await this.runAgent(source, explain);
     if (result.outcome === "source_rejected") {
       throw new SourceError(describeRejection(result.check));
     }
@@ -173,12 +188,21 @@ class JobRun {
         if (!this.sourceChecked) throw new Error("the source wasn't checked");
         const limit = this.limitPassed(usage);
         if (limit) return { ok: false, reason: limit, detail: LIMIT_DETAILS[limit], usage };
-        const findings = parseReviewResult(result.text);
-        if (findings?.every(fitsInRequest)) return { ok: true, findings, usage };
+        if (explain !== undefined) {
+          const explanation = parseExplanationResult(result.text);
+          if (explanation && explanationFitsInRequest(explanation)) {
+            return { ok: true, findings: [], explanation, usage };
+          }
+        } else {
+          const findings = parseReviewResult(result.text);
+          if (findings?.every(fitsInRequest)) return { ok: true, findings, usage };
+        }
         return {
           ok: false,
           reason: "invalid_output",
-          detail: "The agent's answer doesn't have one valid JSON block with findings.",
+          detail: explain
+            ? "The agent's answer doesn't have one valid JSON block with a verdict and a text."
+            : "The agent's answer doesn't have one valid JSON block with findings.",
           usage,
           rawResult: cutToJsonBytes(result.text, MAX_RAW_RESULT_BYTES),
         };
@@ -198,13 +222,20 @@ class JobRun {
     return this.deps.source.download(grant, this.stopper.signal);
   }
 
-  private async runAgent(source: Source): Promise<AgentResult> {
+  private async runAgent(source: Source, finding?: AgentFinding): Promise<AgentResult> {
     const { jobId, type, limits } = this.job;
     const { signal } = this.stopper;
     if (signal.aborted) throw new Stopped();
-    // finish() lets only reviews get here.
-    if (type !== "security_review") throw new Error("Not a review");
-    const run = this.deps.runner.run({ jobId, type, limits, source, signal });
+    // run() lets only these two get here.
+    if (type !== "security_review" && type !== "explain_finding") throw new Error("Not a review");
+    const run = this.deps.runner.run({
+      jobId,
+      type,
+      ...(finding === undefined ? {} : { finding }),
+      limits,
+      source,
+      signal,
+    });
     let ended = false;
     try {
       for (;;) {

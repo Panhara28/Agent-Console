@@ -19,11 +19,16 @@ async function main(): Promise<number> {
   }
   await mkdir(REPOSITORY, { mode: 0o700 });
   await mkdir(AGENT_HOME, { mode: 0o700 });
-  const { message } = await prepareSource(process.stdin, REPOSITORY);
+  const { message, input } = await prepareSource(process.stdin, REPOSITORY);
   process.stdout.write(`${JSON.stringify(message)}\n`);
   if (message.type !== "source_checked" || !message.check.ok) return 1;
+  // An explanation needs its finding, and a review has none to take.
+  if ((args.type === "explain_finding") !== (input?.finding !== undefined)) {
+    process.stderr.write("The input doesn't fit the job\n");
+    return 2;
+  }
   // Its stream-json lines follow the message line. Its exit code is the sandbox's.
-  return runAgent(args, REPOSITORY, process.stdout);
+  return runAgent(args, REPOSITORY, process.stdout, input?.finding);
 }
 
 main().then(
