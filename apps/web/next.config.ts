@@ -1,6 +1,6 @@
 import type { NextConfig } from "next";
 
-// Baseline security headers. A full Content-Security-Policy is added with the dashboard UI (Phase 4).
+// Baseline security headers. The Content-Security-Policy needs a nonce per request, so proxy.ts sends it.
 const securityHeaders = [
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "X-Frame-Options", value: "DENY" },
@@ -11,6 +11,9 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   reactStrictMode: true,
+  turbopack: {
+    rules: { "*.css": { loaders: ["@tailwindcss/turbopack"], as: "*.css" } },
+  },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },
