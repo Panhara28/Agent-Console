@@ -9,26 +9,18 @@ const Sha = z.string().regex(/^[0-9a-f]{40}$/);
  * Text the API composes. Defense in depth: it refuses direction and control characters, and the
  * markers that skip CI or close issues, which would let agent text change what the PR triggers.
  */
+/** Controls, direction and zero-width characters, and line separators. Tab and line breaks are fine. */
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+const SKIPS_CI = /\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|skip-checks:/i;
+
 const serverText = (max: number) =>
   z
     .string()
     .max(max)
-    // eslint-disable-next-line no-control-regex -- the point is to refuse them
-    .refine(
-      (text) =>
-        !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/u.test(
-          text,
-        ),
-      {
-        message: "Contains hidden characters",
-      },
-    )
-    .refine(
-      (text) => !/\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|skip-checks:/i.test(text),
-      {
-        message: "Contains a marker that skips CI",
-      },
-    );
+    .refine((text) => !HIDDEN.test(text.replace(/[\t\n\r]/g, "")), {
+      message: "Contains hidden characters",
+    })
+    .refine((text) => !SKIPS_CI.test(text), { message: "Contains a marker that skips CI" });
 
 /** What the API asks GitHub to publish. Checked again here: this is the last stop before GitHub. */
 export const PublishInputSchema = z
