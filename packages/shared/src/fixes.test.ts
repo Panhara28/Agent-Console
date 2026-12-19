@@ -30,6 +30,26 @@ describe("changePathProblem", () => {
     ["a newline", "a\nb.ts"],
     ["a NUL", "a\u0000b.ts"],
     ["a bidi override", "a\u202Eb.ts"],
+    ["an Arabic letter mark", "a\u061Cb.ts"],
+    ["a hangul filler that looks like nothing", "src/auth\u3164.ts"],
+    ["a variation selector", "a\ufe0fb.ts"],
+    ["a soft hyphen", "a\u00adb.ts"],
+    ["a git lookalike with an ignorable character", ".g\u206Ait/config"],
+    ["a no-break space", "a\u00a0b.ts"],
+    ["a trailing dot (Windows)", "CLAUDE.md."],
+    ["a trailing space (Windows)", ".claude /x"],
+    ["a colon (an NTFS stream)", "CLAUDE.md:x"],
+    ["an 8.3 short name", "CLAUDE~1.MD"],
+    ["a nested .claude directory", "pkg/web/.claude/settings.json"],
+    ["nested .claude skills", "pkg/.claude/skills/x/SKILL.md"],
+    ["a nested .mcp.json", "pkg/.mcp.json"],
+    ["CLAUDE.local.md anywhere", "pkg/CLAUDE.local.md"],
+    ["AGENTS.md", "AGENTS.md"],
+    ["a nested .gitattributes", "src/.gitattributes"],
+    ["a nested .gitmodules", "src/.gitmodules"],
+    ["editor tasks", ".vscode/tasks.json"],
+    ["a nested devcontainer", "pkg/.devcontainer/devcontainer.json"],
+    [".cursor rules", ".cursor/rules/x.mdc"],
     ["a line separator", "a\u2028b.ts"],
     ["a decomposed é (not NFC)", "cafe\u0301.ts"],
     ["a .git directory", ".git/config"],
@@ -46,6 +66,27 @@ describe("changePathProblem", () => {
     ["a path over 1,024 bytes", `${"a/".repeat(600)}x`],
   ])("refuses %s", (_, path) => {
     expect(changePathProblem(path)).not.toBeNull();
+  });
+});
+
+describe("FixPlanResultSchema, against text that hides things", () => {
+  const plan = (over: object) => ({ summary: "s", text: "t", files: ["a.ts"], ...over });
+
+  it("takes line breaks and tabs in the text", () => {
+    expect(FixPlanResultSchema.safeParse(plan({ text: "one\n\ttwo\r\nthree" })).success).toBe(true);
+  });
+
+  it.each([
+    ["a bidi override in the text", { text: "safe \u202Egnp.ts" }],
+    ["an isolate in the summary", { summary: "x\u2066y" }],
+    ["a NUL in the text", { text: "a\u0000b" }],
+    ["an escape character", { text: "a\u001bb" }],
+    ["a denied path in the files", { files: [".github/workflows/ci.yml"] }],
+    ["a traversal in the files", { files: ["../../etc/passwd"] }],
+    ["a bidi path in the files", { files: ["src/a\u202Eb.ts"] }],
+    ["too many files", { files: Array.from({ length: 51 }, (_, i) => `f${i}.ts`) }],
+  ])("refuses %s", (_, over) => {
+    expect(FixPlanResultSchema.safeParse(plan(over)).success).toBe(false);
   });
 });
 

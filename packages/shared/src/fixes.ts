@@ -29,30 +29,59 @@ export const PLAN_NOT_AWAITING = "plan_not_awaiting" as const;
 export const FIX_ALREADY_ACTIVE = "fix_already_active" as const;
 export const FINDING_NOT_OPEN = "finding_not_open" as const;
 
+const ChangePathSchema = z.string().superRefine((path, context) => {
+  const problem = changePathProblem(path);
+  if (problem) context.addIssue({ code: "custom", message: `The path ${problem}` });
+});
+
+// Plan text is read by the approver, so it may not hide anything with direction or control
+// characters. Line breaks and tabs are fine.
+const HIDING =
+  // eslint-disable-next-line no-control-regex -- the point is to refuse control characters
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u;
+const planText = (max: number) =>
+  untrustedText(max).refine((text) => !HIDING.test(text), "has a control or direction character");
+
 /** What a plan_fix job answers. All of it is untrusted and shown as plain text. */
 export const FixPlanResultSchema = z
   .object({
-    summary: untrustedText(MAX_PLAN_SUMMARY_LENGTH).min(1),
-    text: untrustedText(MAX_PLAN_TEXT_LENGTH).min(1),
-    /** The files the plan expects to change. A hint for the approver, not a limit. */
-    files: z.array(untrustedText(MAX_CHANGE_PATH_BYTES).min(1)).max(MAX_PLAN_FILES),
+    summary: planText(MAX_PLAN_SUMMARY_LENGTH).min(1),
+    text: planText(MAX_PLAN_TEXT_LENGTH).min(1),
+    /** The files the plan expects to change: a hint for the approver, with the change set's rules. */
+    files: z.array(ChangePathSchema).max(MAX_PLAN_FILES),
   })
   .strict();
 export type FixPlanResult = z.infer<typeof FixPlanResultSchema>;
 
-/** Paths an agent may never change, whatever the plan says. Compared in lower case. */
-const DENIED_PATHS = [".gitmodules", ".gitattributes", ".mcp.json"] as const;
-const DENIED_DIRECTORIES = [".github", ".claude"] as const;
-const DENIED_NAMES = ["claude.md"] as const;
-// Control, bidi and zero-width characters: they make a path look like another one.
-// eslint-disable-next-line no-control-regex -- the point is to refuse control characters
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/u;
+/**
+ * Paths an agent may never change, whatever the plan says. Compared in lower case. `.github` is
+ * only read by GitHub at the root, but the other names are honoured wherever they are: a nested
+ * `.claude/settings.json` runs hooks for whoever opens that folder, a nested `.gitattributes` can
+ * hide a file's diff from the reviewer, and the editors' folders can run tasks on open.
+ */
+const DENIED_ROOT_DIRECTORIES = [".github"] as const;
+const DENIED_DIRECTORIES = [".claude", ".cursor", ".vscode", ".devcontainer"] as const;
+const DENIED_NAMES = [
+  ".gitmodules",
+  ".gitattributes",
+  ".mcp.json",
+  "claude.md",
+  "claude.local.md",
+  "agents.md",
+] as const;
+/**
+ * Control, format (bidi, zero-width, soft hyphen), line and paragraph separators, everything the
+ * Unicode standard marks as default-ignorable (hangul fillers, variation selectors, tags), and
+ * every whitespace except a plain space. They make a path look like another one.
+ */
+const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|[^\S ]/u;
 
 /**
  * Why a path can't be part of a change set, or null when it can. Relative, normalised (NFC), no
- * `..` or `.` segments, no backslash or control character, no `.git` segment in any case, and none
- * of the denied files and directories. Whether the file exists, and whether a symbolic link is on
- * its way, is for the sandbox to check against the tree.
+ * `..` or `.` segments, no backslash and no invisible character, no `.git` segment in any case, no
+ * segment that Windows would read as another name (a trailing dot or space, a colon, an 8.3 short
+ * name), and none of the denied files and directories. Whether the file exists, and whether a
+ * symbolic link is on its way, is for the sandbox to check against the tree.
  */
 export function changePathProblem(path: string): string | null {
   if (path.length === 0) return "is empty";
@@ -60,29 +89,27 @@ export function changePathProblem(path: string): string | null {
   if (path !== path.normalize("NFC")) return "is not normalised";
   if (path.startsWith("/")) return "is absolute";
   if (path.includes("\\")) return "has a backslash";
-  if (CONTROL.test(path)) return "has a control character";
+  if (INVISIBLE.test(path)) return "has an invisible character";
   const segments = path.split("/");
   if (segments.some((segment) => segment === "")) return "has an empty segment";
   if (segments.some((segment) => segment === "." || segment === ".."))
     return "has a . or .. segment";
+  if (segments.some((segment) => /[. ]$/.test(segment) || segment.includes(":"))) {
+    return "has a segment that Windows reads as another name";
+  }
+  if (segments.some((segment) => /~\d/.test(segment))) return "has a short-name segment";
   const lower = segments.map((segment) => segment.toLowerCase());
   if (lower.includes(".git")) return "is inside .git";
-  const first = lower[0] ?? "";
   const last = lower.at(-1) ?? "";
   if (
-    (DENIED_PATHS as readonly string[]).includes(lower.join("/")) ||
-    (DENIED_DIRECTORIES as readonly string[]).includes(first) ||
+    DENIED_ROOT_DIRECTORIES.some((name) => lower[0] === name) ||
+    DENIED_DIRECTORIES.some((name) => lower.includes(name)) ||
     (DENIED_NAMES as readonly string[]).includes(last)
   ) {
     return "is a file the agent may not change";
   }
   return null;
 }
-
-const ChangePathSchema = z.string().superRefine((path, context) => {
-  const problem = changePathProblem(path);
-  if (problem) context.addIssue({ code: "custom", message: `The path ${problem}` });
-});
 
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).length;
 

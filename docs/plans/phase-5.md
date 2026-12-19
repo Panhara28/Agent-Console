@@ -51,6 +51,13 @@ An operator clicks **Fix it** on an open finding. A `plan_fix` job writes a plan
 - Draft PRs on private repositories need a paid GitHub plan.
 - A crash between creating the branch and opening the PR leaves an orphan `agent-console/*` branch. It is audited; nothing deletes it.
 
+## Requirements for later steps (from the 5a-1 security review)
+
+- **5a-2 / 5a-3:** every state change is a conditional update in the same transaction: `open` → `fixing` only `where status = open` (two Fix it clicks), and the plan's `awaiting_approval` → `approved` or `expired` only `where status = awaiting_approval` with count 1 (approve against expire, and the sweeper). Check self-approval against the plan run's `startedById`, and re-check the approver's role and disabled state inside the transaction.
+- **5a-5:** before any GitHub write, check in the database that an `Approval` with decision `approved` exists for the plan run, that `FixPlan.status = approved` and `implementRunId` is this run (`not_approved` otherwise). Take each file's `mode` from the base tree in the API, not from the worker. Refuse to modify or delete anything that isn't a 100644 or 100755 blob (a `sha: null` on a tree path deletes a whole directory). Set the stage `pull_request` from the API on publish: nothing may treat the worker's stage report as proof of publishing. Flag, on the PR card, the files that the plan didn't list.
+- **5b-1:** cap the agent's output before `JSON.parse` in the sandbox (the edit schema allows far more than a change set may hold). Open files with `O_NOFOLLOW`, refuse a path with a symbolic link in any parent directory or one whose real path leaves `/work/repo`. Refuse a `create` whose case-folded, NFC path collides with an existing tree entry.
+- **5c-1:** the approver sees the plan through `UntrustedText`, which shows control and direction characters as escapes.
+
 ## Out of scope
 
 Running tests or a review inside the sandbox; Edit, Write or Bash tools for the agent; updating a PR after review comments; regenerating a plan with feedback; deleting branches; the Phase 6 deployment view; diffs in the UI.
