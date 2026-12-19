@@ -8,6 +8,19 @@ import { followRun } from "@/lib/run-stream";
 
 /** Older lines are dropped from the page, so that a long run can't make it unusable. */
 export const MAX_LOG_LINES = 2000;
+const MAX_LOG_CHARS = 1_000_000;
+
+/** How many of the oldest lines to leave out to stay within both limits. */
+function overflow(logs: Entry<"log">[]): number {
+  let chars = 0;
+  let kept = 0;
+  while (kept < Math.min(logs.length, MAX_LOG_LINES)) {
+    chars += logs[logs.length - 1 - kept]?.payload.text.length ?? 0;
+    if (chars > MAX_LOG_CHARS) break;
+    kept += 1;
+  }
+  return logs.length - kept;
+}
 
 type Entry<T extends RunStreamMessage["type"]> = Extract<RunStreamMessage, { type: T }>;
 
@@ -40,7 +53,7 @@ function reduce(state: RunStreamState, action: Action): RunStreamState {
     else added.push(message);
   }
   const logs = added.length > 0 ? [...state.logs, ...added] : state.logs;
-  const over = Math.max(0, logs.length - MAX_LOG_LINES);
+  const over = added.length > 0 ? overflow(logs) : 0;
   return {
     ...state,
     run,

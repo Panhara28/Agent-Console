@@ -74,6 +74,22 @@ describe("followRun", () => {
     expect(open.mock.calls.map(([id]) => id)).toEqual([undefined, "7", "7"]);
   });
 
+  it("waits longer while nothing new arrives", async () => {
+    const stop = new AbortController();
+    const waits: number[] = [];
+    await followRun({
+      open: async () => streamOf(state("running")),
+      onMessages: () => undefined,
+      onConnection: () => undefined,
+      signal: stop.signal,
+      random: () => 0,
+      wait: async (ms) => {
+        if (waits.push(ms) === 3) stop.abort();
+      },
+    });
+    expect(waits).toEqual([3000, 6000, 9000]);
+  });
+
   it("gives up when trying again can't help", async () => {
     const open = jest.fn().mockRejectedValue(new ApiError(404));
     await expect(follow(open).done).rejects.toMatchObject({ status: 404 });

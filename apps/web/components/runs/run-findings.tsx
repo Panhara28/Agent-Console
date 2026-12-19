@@ -13,7 +13,7 @@ export function RunFindings({ runId }: Readonly<{ runId: string }>) {
     queryKey: ["runs", runId, "findings"],
     queryFn: ({ pageParam }) =>
       api.get(
-        `/runs/${runId}/findings${pageParam ? `?cursor=${pageParam}` : ""}`,
+        `/runs/${runId}/findings${pageParam ? `?cursor=${encodeURIComponent(pageParam)}` : ""}`,
         FindingPageSchema,
       ),
     initialPageParam: undefined as string | undefined,
@@ -24,7 +24,7 @@ export function RunFindings({ runId }: Readonly<{ runId: string }>) {
   return (
     <div className="flex flex-col gap-3">
       {findings.map((finding) => (
-        <article key={finding.id} className="rounded-lg border p-3 text-sm">
+        <article key={finding.id} className="overflow-hidden rounded-lg border p-3 text-sm">
           <div className="flex flex-wrap items-center gap-2">
             <SeverityBadge severity={finding.severity} />
             <h3 className="font-medium">
