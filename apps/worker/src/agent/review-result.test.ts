@@ -1,5 +1,5 @@
 import { MAX_FINDINGS_PER_JOB } from "@agent-console/shared";
-import { parseReviewResult } from "./review-result.js";
+import { parseExplanationResult, parseReviewResult } from "./review-result.js";
 
 const finding = {
   severity: "high",
@@ -45,5 +45,30 @@ describe("parseReviewResult", () => {
     const started = performance.now();
     expect(parseReviewResult("```json\n".repeat(500_000))).toBeNull();
     expect(performance.now() - started).toBeLessThan(2_000);
+  });
+});
+
+describe("parseExplanationResult", () => {
+  const block = (value: unknown) => `Reasoning.\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`\n`;
+
+  it("reads the verdict and the text", () => {
+    expect(parseExplanationResult(block({ exploitable: "yes", text: "Steps." }))).toEqual({
+      exploitable: "yes",
+      text: "Steps.",
+    });
+  });
+
+  it.each([
+    ["a review's answer", block({ findings: [] })],
+    ["an unknown verdict", block({ exploitable: "maybe", text: "x" })],
+    ["an empty text", block({ exploitable: "no", text: "" })],
+    ["an extra field", block({ exploitable: "no", text: "x", extra: 1 })],
+    [
+      "two blocks",
+      block({ exploitable: "no", text: "x" }) + block({ exploitable: "yes", text: "y" }),
+    ],
+    ["no block", "exploitable: yes"],
+  ])("refuses %s", (_, answer) => {
+    expect(parseExplanationResult(answer)).toBeNull();
   });
 });

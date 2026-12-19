@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AgentFindingSchema } from "./findings";
 
 // What crosses the sandbox's boundary: the worker's input, and the first message back.
 
@@ -24,6 +25,8 @@ export const SandboxInputSchema = z
   .object({
     commitSha: z.string().regex(SHA),
     entries: z.array(SourceEntrySchema).max(50_000),
+    /** The finding to explain: for an explain_finding job, and for no other. Untrusted text. */
+    finding: AgentFindingSchema.optional(),
   })
   .strict();
 export type SandboxInput = z.infer<typeof SandboxInputSchema>;
@@ -77,7 +80,7 @@ export function encodeSandboxInput(input: SandboxInput, tarball: Uint8Array): Bu
 
 export const BrokerJobQuerySchema = z
   .object({
-    type: z.enum(["security_review"]),
+    type: z.enum(["security_review", "explain_finding"]),
     maxTurns: z.coerce.number().int().positive(),
     maxCostUsd: z.coerce.number().positive(),
     timeLimitSeconds: z.coerce.number().int().positive(),

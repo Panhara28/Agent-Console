@@ -24,7 +24,7 @@ const grant: SourceTokenResponse = {
 };
 const source: Source = { commitSha: grant.commitSha, entries: [], tarball: Buffer.from("x") };
 const finding = {
-  severity: "high",
+  severity: "high" as const,
   category: "injection",
   file: "a.ts",
   line: 1,
@@ -133,25 +133,60 @@ describe("runJob", () => {
     expect(job.end()).toBeDefined();
   });
 
-  it("refuses a kind of job it can't run yet, without running an agent", async () => {
-    const job = setup({
-      api: {
-        start: async () => ({
-          jobId: JOB,
-          runId: JOB,
-          type: "explain_finding" as const,
-          leaseId: LEASE,
-          leaseExpiresAt: "",
-          limits: { maxTurns: 3, maxCostUsd: 1, timeLimitSeconds: 60 },
-        }),
-      },
+  describe("explaining a finding", () => {
+    const explainJob = (over: object = {}) => ({
+      jobId: JOB,
+      runId: JOB,
+      type: "explain_finding" as const,
+      leaseId: LEASE,
+      leaseExpiresAt: "",
+      limits: { maxTurns: 3, maxCostUsd: 1, timeLimitSeconds: 60 },
+      finding,
+      ...over,
     });
-    await job.done();
-    expect(job.requests).toHaveLength(0);
-    expect(job.end()).toMatchObject({
-      outcome: "failed",
-      reason: "agent_error",
-      usage: { costUsd: 0, costFinal: true },
+    const explained = (text: string): Run =>
+      returns({
+        outcome: "completed",
+        text: answer({ exploitable: "no", text }),
+        usage,
+      });
+
+    it("gives the agent the finding, and reports its verdict and text", async () => {
+      const job = setup({
+        api: { start: async () => explainJob() },
+        run: explained("Not reachable."),
+      });
+      await job.done();
+      expect(job.requests).toHaveLength(1);
+      expect(job.requests[0]).toMatchObject({ type: "explain_finding", finding });
+      expect(job.events.some((event) => event.type === "finding")).toBe(false);
+      expect(job.end()).toMatchObject({
+        outcome: "succeeded",
+        explanation: { exploitable: "no", text: "Not reachable." },
+      });
+    });
+
+    it("fails an answer that is a review's, without keeping it", async () => {
+      const job = setup({
+        api: { start: async () => explainJob() },
+        run: returns({ outcome: "completed", text: answer({ findings: [finding] }), usage }),
+      });
+      await job.done();
+      expect(job.end()).toMatchObject({ outcome: "failed", reason: "invalid_output" });
+    });
+
+    it.each([
+      ["an explain job without a finding", explainJob({ finding: undefined })],
+      ["a review that comes with a finding", explainJob({ type: "security_review" })],
+    ])("refuses %s, without running an agent", async (_, started) => {
+      const job = setup({ api: { start: async () => started } });
+      await job.done();
+      expect(job.requests).toHaveLength(0);
+      expect(job.end()).toMatchObject({
+        outcome: "failed",
+        reason: "agent_error",
+        usage: { costUsd: 0, costFinal: true },
+      });
     });
   });
 

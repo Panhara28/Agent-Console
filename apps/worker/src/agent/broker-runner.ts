@@ -26,9 +26,13 @@ export class BrokerRunner implements AgentRunner {
   }
 
   async *run(request: AgentRequest): AsyncGenerator<AgentEvent, AgentResult, void> {
-    const { jobId, type, limits, source, signal } = request;
+    const { jobId, type, finding, limits, source, signal } = request;
     const input = encodeSandboxInput(
-      { commitSha: source.commitSha, entries: [...source.entries] },
+      {
+        commitSha: source.commitSha,
+        entries: [...source.entries],
+        ...(finding === undefined ? {} : { finding }),
+      },
       source.tarball,
     );
     const broker = this.broker.run(jobId, { type, ...limits }, input, signal);

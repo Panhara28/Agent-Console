@@ -9,6 +9,12 @@ describe("parseArguments", () => {
     expect(parseArguments([...ok.slice(4), ...ok.slice(0, 4)])).toEqual(expected);
   });
 
+  it("reads an explain_finding job", () => {
+    expect(parseArguments(["--type", "explain_finding", ...ok.slice(2)])).toMatchObject({
+      type: "explain_finding",
+    });
+  });
+
   it.each([
     ["nothing", []],
     ["an extra flag", [...ok, "--dangerously-skip-permissions", "x"]],

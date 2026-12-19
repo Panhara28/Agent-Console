@@ -1,4 +1,10 @@
-import type { JobLimits, JobUsage, RunType, SourceCheck } from "@agent-console/shared";
+import type {
+  AgentFinding,
+  JobLimits,
+  JobUsage,
+  RunType,
+  SourceCheck,
+} from "@agent-console/shared";
 import type { Source } from "../source/github-source.js";
 
 /**
@@ -7,8 +13,9 @@ import type { Source } from "../source/github-source.js";
  */
 export interface AgentRequest {
   jobId: string;
-  /** The kinds of job a runner can do so far. */
-  type: Extract<RunType, "security_review">;
+  type: Extract<RunType, "security_review" | "explain_finding">;
+  /** The finding to explain: for an explain_finding job, and for no other. Untrusted. */
+  finding?: AgentFinding;
   limits: JobLimits;
   source: Source;
   /** The runner must stop the agent and destroy its sandbox when this aborts. */

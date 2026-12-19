@@ -1,5 +1,6 @@
 import {
   type AgentFinding,
+  type ExplanationResult,
   type JobEvent,
   MAX_FINDINGS_PER_JOB,
   MAX_JOB_EVENTS,
@@ -173,6 +174,18 @@ export class JobReporter {
 /** With the comma that follows it. */
 function eventBytes(event: JobEvent): number {
   return Buffer.byteLength(JSON.stringify(event)) + 1;
+}
+
+/** False only for an explanation full of control characters: the API's size limit would refuse it. */
+export function explanationFitsInRequest(explanation: ExplanationResult): boolean {
+  const usage = { turns: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, costFinal: true };
+  return (
+    eventBytes({
+      seq: MAX_JOB_EVENTS,
+      type: "job_finished",
+      payload: { outcome: "succeeded", usage, explanation },
+    }) <= MAX_EVENTS_BYTES
+  );
 }
 
 /** False only for a finding full of control characters: the API's size limit would refuse it. */

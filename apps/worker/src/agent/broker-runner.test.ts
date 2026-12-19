@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { BrokerJobQuery, BrokerLine, JobUsage } from "@agent-console/shared";
 import type { Source } from "../source/github-source.js";
-import type { AgentEvent, AgentResult } from "./agent-runner.js";
+import type { AgentEvent, AgentRequest, AgentResult } from "./agent-runner.js";
 import { BrokerError, type BrokerClient } from "./broker-client.js";
 import { BrokerRunner } from "./broker-runner.js";
 
@@ -48,11 +48,25 @@ function fakeBroker(lines: BrokerLine[] | (() => AsyncGenerator<BrokerLine>), fr
   return { client, calls };
 }
 
-async function run(client: BrokerClient) {
+const explained = {
+  severity: "high" as const,
+  category: "injection",
+  file: "a.ts",
+  line: 1,
+  title: "t",
+  exploitScenario: "",
+  fix: "",
+};
+
+async function run(
+  client: BrokerClient,
+  request: Partial<Pick<AgentRequest, "type" | "finding">> = {},
+) {
   const events: AgentEvent[] = [];
   const stream = new BrokerRunner(client).run({
     jobId: JOB,
     type: "security_review",
+    ...request,
     limits,
     source,
     signal: new AbortController().signal,
@@ -65,6 +79,20 @@ async function run(client: BrokerClient) {
 }
 
 describe("BrokerRunner", () => {
+  it("sends the finding of an explain job in the sandbox's input, and a review's has none", async () => {
+    const lines = [out(checked), end()];
+    const explain = fakeBroker(lines);
+    await run(explain.client, { type: "explain_finding", finding: explained });
+    const input = explain.calls[0]?.input as Buffer;
+    const list = JSON.parse(input.subarray(4, 4 + input.readUInt32BE(0)).toString("utf8"));
+    expect(explain.calls[0]?.query.type).toBe("explain_finding");
+    expect(list.finding).toEqual(explained);
+    const review = fakeBroker(lines);
+    await run(review.client);
+    const plain = review.calls[0]?.input as Buffer;
+    expect(plain.subarray(4, 4 + plain.readUInt32BE(0)).toString("utf8")).not.toContain("finding");
+  });
+
   it("runs a review and records the gateway's cost as final", async () => {
     const lines = [
       out(checked),
