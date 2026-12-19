@@ -1,4 +1,8 @@
 import {
+  type FindingExplanationResponse,
+  FindingExplanationResponseSchema,
+} from "@agent-console/shared";
+import {
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -30,6 +34,29 @@ export class FindingsService {
   }
 
   /** Accepts the risk of an open finding. The reason is kept in the audit log. */
+  async explanation(findingId: string): Promise<FindingExplanationResponse> {
+    await this.get(findingId);
+    const [explanation, run] = await Promise.all([
+      this.prisma.findingExplanation.findFirst({
+        where: { findingId },
+        orderBy: { id: "desc" },
+        select: { runId: true, exploitable: true, text: true, createdAt: true },
+      }),
+      this.prisma.run.findFirst({
+        where: { findingId },
+        orderBy: { id: "desc" },
+        select: { id: true, status: true },
+      }),
+    ]);
+    return FindingExplanationResponseSchema.parse({
+      explanation: explanation && {
+        ...explanation,
+        createdAt: explanation.createdAt.toISOString(),
+      },
+      run,
+    });
+  }
+
   async ignore(id: string, reason: string, userId: string, client: ClientInfo): Promise<Finding> {
     return this.prisma.$transaction(async (tx) => {
       // The role may have changed since the access guard read it.

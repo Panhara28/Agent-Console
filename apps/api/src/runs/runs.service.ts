@@ -9,8 +9,10 @@ import {
   ServiceUnavailableException,
 } from "@nestjs/common";
 import {
+  EXPLANATION_ALREADY_ACTIVE,
   type FindingListQuery,
   type FindingPage,
+  type JobLimits,
   REVIEW_ALREADY_ACTIVE,
   REVIEW_LIMIT_REACHED,
   type Run,
@@ -18,6 +20,7 @@ import {
   type RunPage,
   RunPageSchema,
   RunSchema,
+  type RunType,
 } from "@agent-console/shared";
 import { isOperatorRole } from "../access/access.decorators";
 import { AuditService } from "../audit/audit.service";
@@ -31,6 +34,7 @@ import { type IdempotentResponse, IdempotencyService } from "../idempotency/idem
 import { JobDispatcher } from "../jobs/job-dispatcher.service";
 import {
   type DailyBudgets,
+  EXPLAIN_LIMITS,
   MAX_ACTIVE_REVIEWS_PER_USER,
   MAX_REVIEWS_PER_USER_PER_HOUR,
   SECURITY_REVIEW_LIMITS,
@@ -46,6 +50,7 @@ const RUN_SELECT = {
   repository: { select: { owner: true, name: true } },
   startedById: true,
   type: true,
+  findingId: true,
   status: true,
   stage: true,
   commitSha: true,
@@ -95,17 +100,53 @@ export class RunsService {
     key: string,
     client: ClientInfo,
   ): Promise<IdempotentResponse<Run>> {
+    return this.queue(
+      { route: "/repositories/:id/security-reviews", id: repositoryId, userId, key },
+      async () => repositoryId,
+      (tx) => this.createReview(tx, repositoryId, userId, client),
+    );
+  }
+
+  /** Queues an explanation of a finding, reading the commit that was reviewed. */
+  async startExplanation(
+    findingId: string,
+    userId: string,
+    key: string,
+    client: ClientInfo,
+  ): Promise<IdempotentResponse<Run>> {
+    return this.queue(
+      { route: "/findings/:id/explain", id: findingId, userId, key },
+      async () => {
+        // A finding never moves to another repository, so this can be read before the locks.
+        const finding = await this.prisma.finding.findUnique({
+          where: { id: findingId },
+          select: { repositoryId: true },
+        });
+        if (!finding) throw new NotFoundException("Finding not found");
+        return finding.repositoryId;
+      },
+      (tx) => this.createExplanation(tx, findingId, userId, client),
+    );
+  }
+
+  private async queue(
+    request: { route: string; id: string; userId: string; key: string },
+    repositoryOf: () => Promise<string>,
+    create: (tx: Prisma.TransactionClient) => Promise<{ run: Run; jobId: string }>,
+  ): Promise<IdempotentResponse<Run>> {
+    const { route, id, userId, key } = request;
     if (this.config.WORKER_API_TOKEN === undefined || !this.github.configured) {
       throw new ServiceUnavailableException("Agent jobs are off");
     }
+    const repositoryId = await repositoryOf();
     let jobId: string | undefined;
     const response = await this.idempotency.run<Run>(
       {
         userId,
         method: "POST",
-        route: "/repositories/:id/security-reviews",
+        route,
         key,
-        params: { id: repositoryId },
+        params: { id },
         body: {},
       },
       {
@@ -125,7 +166,7 @@ export class RunsService {
           await tx.$queryRaw`SELECT id FROM \`BudgetLock\` WHERE id = 1 FOR UPDATE`;
         },
         apply: async (tx) => {
-          const created = await this.create(tx, repositoryId, userId, client);
+          const created = await create(tx);
           jobId = created.jobId;
           return { status: HttpStatus.ACCEPTED, body: created.run };
         },
@@ -166,20 +207,15 @@ export class RunsService {
     return findingPage(this.prisma, { ...query, runId }, "asc");
   }
 
-  /** Runs under the locks on the user and the repository, so the counts can't be raced. */
-  private async create(
+  private async createReview(
     tx: Prisma.TransactionClient,
     repositoryId: string,
     userId: string,
     client: ClientInfo,
   ): Promise<{ run: Run; jobId: string }> {
-    const repository = await tx.repository.findUnique({
-      where: { id: repositoryId },
-      select: { disabledAt: true },
-    });
-    if (!repository) throw new NotFoundException("Repository not found");
-    if (repository.disabledAt !== null) throw new ConflictException("The repository is disabled");
-    if ((await tx.run.count({ where: { repositoryId, ...ACTIVE } })) > 0) {
+    await this.usableRepository(tx, repositoryId);
+    const where = { repositoryId, type: "security_review", ...ACTIVE } as const;
+    if ((await tx.run.count({ where })) > 0) {
       throw new ConflictException({
         statusCode: 409,
         error: "Conflict",
@@ -187,18 +223,79 @@ export class RunsService {
         code: REVIEW_ALREADY_ACTIVE,
       });
     }
+    return this.createRun(tx, userId, client, {
+      repositoryId,
+      type: "security_review",
+      limits: SECURITY_REVIEW_LIMITS,
+    });
+  }
+
+  private async createExplanation(
+    tx: Prisma.TransactionClient,
+    findingId: string,
+    userId: string,
+    client: ClientInfo,
+  ): Promise<{ run: Run; jobId: string }> {
+    const finding = await tx.finding.findUniqueOrThrow({
+      where: { id: findingId },
+      select: { repositoryId: true, run: { select: { commitSha: true } } },
+    });
+    await this.usableRepository(tx, finding.repositoryId);
+    if (finding.run.commitSha === null) {
+      throw new ConflictException("The reviewed commit isn't known");
+    }
+    if ((await tx.run.count({ where: { findingId, ...ACTIVE } })) > 0) {
+      throw new ConflictException({
+        statusCode: 409,
+        error: "Conflict",
+        message: "This finding already has an explanation queued or running",
+        code: EXPLANATION_ALREADY_ACTIVE,
+      });
+    }
+    return this.createRun(tx, userId, client, {
+      repositoryId: finding.repositoryId,
+      type: "explain_finding",
+      limits: EXPLAIN_LIMITS,
+      findingId,
+      commitSha: finding.run.commitSha,
+    });
+  }
+
+  private async usableRepository(tx: Prisma.TransactionClient, id: string): Promise<void> {
+    const repository = await tx.repository.findUnique({
+      where: { id },
+      select: { disabledAt: true },
+    });
+    if (!repository) throw new NotFoundException("Repository not found");
+    if (repository.disabledAt !== null) throw new ConflictException("The repository is disabled");
+  }
+
+  /** Runs under the locks on the user and the repository, so the counts can't be raced. */
+  private async createRun(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    client: ClientInfo,
+    input: {
+      repositoryId: string;
+      type: RunType;
+      limits: JobLimits;
+      findingId?: string;
+      commitSha?: string;
+    },
+  ): Promise<{ run: Run; jobId: string }> {
+    const { limits, type, repositoryId, findingId } = input;
     const active = await tx.run.count({ where: { startedById: userId, ...ACTIVE } });
     if (active >= MAX_ACTIVE_REVIEWS_PER_USER) {
-      throw limitReached(`You already have ${active} reviews queued or running`);
+      throw limitReached(`You already have ${active} runs queued or running`);
     }
     const recent = await tx.run.count({
       where: { startedById: userId, createdAt: { gt: new Date(Date.now() - 3600_000) } },
     });
     if (recent >= MAX_REVIEWS_PER_USER_PER_HOUR) {
-      throw limitReached(`You can start ${MAX_REVIEWS_PER_USER_PER_HOUR} reviews an hour`);
+      throw limitReached(`You can start ${MAX_REVIEWS_PER_USER_PER_HOUR} runs an hour`);
     }
     const spent = await spentToday(tx, repositoryId, new Date());
-    const cap = SECURITY_REVIEW_LIMITS.maxCostUsd;
+    const cap = limits.maxCostUsd;
     const { perRepositoryUsd, totalUsd } = this.budgets;
     if (spent.repository + cap > perRepositoryUsd) {
       throw limitReached(
@@ -214,13 +311,16 @@ export class RunsService {
       data: {
         repositoryId,
         startedById: userId,
-        type: "security_review",
+        type,
+        findingId,
+        commitSha: input.commitSha,
+        // The pipeline has no stage of its own for an explanation.
         stage: "security_review",
       },
       select: { id: true },
     });
     const { id: jobId } = await tx.job.create({
-      data: { runId, type: "security_review", ...SECURITY_REVIEW_LIMITS },
+      data: { runId, type, ...limits },
       select: { id: true },
     });
     await this.audit.record(
@@ -228,7 +328,7 @@ export class RunsService {
         actor: { type: "user", id: userId },
         action: "run.requested",
         target: { type: "run", id: runId },
-        metadata: { repositoryId, type: "security_review", jobId },
+        metadata: { repositoryId, type, jobId, ...(findingId ? { findingId } : {}) },
         ...client,
       },
       tx,

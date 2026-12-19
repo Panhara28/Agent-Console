@@ -136,6 +136,13 @@ UPDATE `Job` SET `failureReason` = 'repository_disabled' WHERE `failureReason` I
 
 Run it again once the old version is up and the new one has stopped: until then, the new one can still write these values. The audit log keeps the real reason. The enum values themselves can stay.
 
+**Explanations (migration `explain_finding`).** Adds the table `FindingExplanation`, the column `Run.findingId` and the value `explain_finding` to `Run.type` and `Job.type`. Order: run the migration, **re-run the app user's grants** (see "Database users"), then deploy the API. Until the worker can run explanations, such a job fails at once and costs nothing. Rolling back the API: an older version answers an error for every page of `GET /runs` that contains an explanation run, so a human must delete or relabel those rows first. The new column and table can stay.
+
+```sql
+UPDATE `Run` SET `type` = 'security_review', `findingId` = NULL WHERE `type` = 'explain_finding';
+UPDATE `Job` SET `type` = 'security_review' WHERE `type` = 'explain_finding';
+```
+
 **Configuration.** Leave `WORKER_API_TOKEN` empty until the sandbox is approved (PR 3e): empty turns agent jobs off. Later, generate it with `openssl rand -hex 32` and give it only to `api` and `worker`. The API accepts one value at a time, so a change interrupts running jobs: wait until none is running.
 
 The worker also needs `WORKER_API_URL`, the API's origin on the private network (`http://api:4000` in Compose), `REDIS_URL` with its own restricted Redis user, and `NODE_ENV=production`. Give it nothing else: with jobs on, it refuses to start if its environment has a database, GitHub App, webhook or Anthropic secret. Today every service shares one environment file, so split it first (see `docs/follow-ups.md`).

@@ -12,6 +12,7 @@ import {
 } from "@nestjs/common";
 import {
   EmptyBodySchema,
+  FindingIdParamSchema,
   type FindingListQuery,
   FindingListQuerySchema,
   type FindingPage,
@@ -60,6 +61,23 @@ export class RunsController {
   ): Promise<Run> {
     const { userId } = requireAuth(req);
     const { status, body } = await this.runs.startSecurityReview(id, userId, key, clientInfo(req));
+    res.status(status);
+    return body;
+  }
+
+  /** 202: the explanation is queued. Send the same Idempotency-Key when retrying. */
+  @Roles(...OPERATOR_ROLES)
+  @Audited("run.requested")
+  @Post("findings/:id/explain")
+  async explain(
+    @Param("id", new ZodValidationPipe(FindingIdParamSchema)) id: string,
+    @Body(new ZodValidationPipe(EmptyBodySchema)) _body: Record<string, never>,
+    @RequiredIdempotencyKey() key: string,
+    @Req() req: HttpRequest,
+    @Res({ passthrough: true }) res: HttpResponse,
+  ): Promise<Run> {
+    const { userId } = requireAuth(req);
+    const { status, body } = await this.runs.startExplanation(id, userId, key, clientInfo(req));
     res.status(status);
     return body;
   }

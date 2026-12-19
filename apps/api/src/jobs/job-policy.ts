@@ -8,6 +8,13 @@ export const SECURITY_REVIEW_LIMITS: JobLimits = {
   timeLimitSeconds: 30 * 60,
 };
 
+/** What one explanation may use (docs/plans/phase-4.md). */
+export const EXPLAIN_LIMITS: JobLimits = {
+  maxTurns: 20,
+  maxCostUsd: 1,
+  timeLimitSeconds: 10 * 60,
+};
+
 /** A worker that reports nothing for this long has lost its job. */
 export const LEASE_MS = 2 * 60_000;
 /** Added to the time limit, so a worker that stops an agent on time can still report it. */

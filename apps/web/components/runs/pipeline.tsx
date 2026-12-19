@@ -20,8 +20,10 @@ const STYLES: Record<StageState, string> = {
 };
 
 export function stageState(run: Run, stage: RunStage, current: RunStage): StageState {
-  // A security review has only its own stage.
-  if (run.type === "security_review") return stage === "security_review" ? run.status : "not used";
+  // A security review and an explanation have only one stage.
+  if (run.type === "security_review" || run.type === "explain_finding") {
+    return stage === "security_review" ? run.status : "not used";
+  }
   const offset = RUN_STAGES.indexOf(stage) - RUN_STAGES.indexOf(current);
   if (offset === 0) return run.status;
   return offset < 0 ? "done" : "waiting";
