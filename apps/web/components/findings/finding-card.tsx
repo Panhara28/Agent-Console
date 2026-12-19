@@ -29,6 +29,8 @@ export function FindingCard({
   const { role } = useUser();
   const [ignoring, setIgnoring] = useState(false);
   const [explaining, setExplaining] = useState(false);
+  // Kept mounted once opened, so a start that may not have arrived keeps its Idempotency-Key.
+  const [explainOpened, setExplainOpened] = useState(false);
   const open = finding.status === "open";
 
   return (
@@ -61,7 +63,10 @@ export function FindingCard({
           size="sm"
           variant="outline"
           aria-expanded={explaining}
-          onClick={() => setExplaining((shown) => !shown)}
+          onClick={() => {
+            setExplaining((shown) => !shown);
+            setExplainOpened(true);
+          }}
         >
           Explain
         </Button>
@@ -78,7 +83,11 @@ export function FindingCard({
           {!isApproverRole(role) && " Only approvers and admins can ignore."}
         </span>
       </div>
-      {explaining && <ExplainPanel findingId={finding.id} />}
+      {explainOpened && (
+        <div hidden={!explaining}>
+          <ExplainPanel findingId={finding.id} />
+        </div>
+      )}
       {ignoring && open && <IgnoreForm findingId={finding.id} onClose={() => setIgnoring(false)} />}
     </article>
   );
