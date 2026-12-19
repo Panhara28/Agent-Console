@@ -40,6 +40,7 @@ enum CiSource {
 
 enum RunType {
   security_review
+  explain_finding
 }
 
 /// Shared by Run and Job. Both move from queued to running to succeeded or failed, never back.
@@ -93,6 +94,13 @@ enum FindingSeverity {
   medium
   low
   info
+}
+
+/// Whether a finding can really be exploited, as an explain job judged it.
+enum ExploitVerdict {
+  yes
+  no
+  unsure
 }
 
 enum FindingStatus {
@@ -320,9 +328,12 @@ model Run {
   startedById  String     @db.Char(36)
   startedBy    User       @relation(fields: [startedById], references: [id], onDelete: Restrict)
   type         RunType
+  /// The finding an explain_finding run is about.
+  findingId    String?    @db.Char(36)
+  finding      Finding?   @relation("ExplainedFinding", fields: [findingId], references: [id], onDelete: Restrict)
   status       RunStatus  @default(queued)
   stage        RunStage
-  /// Set when the worker asks for the source.
+  /// Set when the worker asks for the source; an explain run has it from the start.
   commitSha    String?    @db.Char(40)
   costUsd      Decimal    @default(0) @db.Decimal(10, 4)
   startedAt    DateTime?  @db.DateTime(3)
@@ -334,9 +345,11 @@ model Run {
   events       JobEvent[]
   findings     Finding[]
   pullRequests PullRequest[]
+  explanation  FindingExplanation?
 
   @@index([repositoryId, createdAt])
   @@index([startedById, createdAt])
+  @@index([findingId])
 }
 
 /// One agent execution. The row is also the queue's outbox: it commits as `queued`, and the API
@@ -423,9 +436,26 @@ model Finding {
   createdAt       DateTime        @default(now()) @db.DateTime(3)
   updatedAt       DateTime        @updatedAt @db.DateTime(3)
 
+  explainRuns  Run[]                @relation("ExplainedFinding")
+  explanations FindingExplanation[]
+
   @@unique([runId, fingerprint])
   @@index([repositoryId, fingerprint])
   @@index([jobId])
+}
+
+/// Written only when its explain_finding job succeeds. The text is untrusted model output.
+model FindingExplanation {
+  id          String         @id @default(uuid(7)) @db.Char(36)
+  findingId   String         @db.Char(36)
+  finding     Finding        @relation(fields: [findingId], references: [id], onDelete: Restrict)
+  runId       String         @unique @db.Char(36)
+  run         Run            @relation(fields: [runId], references: [id], onDelete: Restrict)
+  exploitable ExploitVerdict
+  text        String         @db.MediumText
+  createdAt   DateTime       @default(now()) @db.DateTime(3)
+
+  @@index([findingId, id])
 }
 
 /// One row (id 1). Starting a review locks it after the user and the repository, so the daily

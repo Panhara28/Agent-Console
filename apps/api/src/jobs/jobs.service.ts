@@ -55,6 +55,7 @@ function conflict(code: JobConflictCode): ConflictException {
 /** The stages a run of each type may report. */
 const ALLOWED_STAGES: Record<RunType, readonly RunStage[]> = {
   security_review: ["security_review"],
+  explain_finding: ["security_review"],
 };
 
 const JOB_SELECT = {
@@ -537,7 +538,10 @@ export class JobsService {
 
 /** What goes into JobEvent, and later to browsers. The raw answer stays on the Job row only. */
 function publicPayload(event: JobEvent): Prisma.InputJsonObject {
-  if (event.type !== "job_finished" || event.payload.outcome !== "failed") return event.payload;
-  const { outcome, reason, usage } = event.payload;
+  if (event.type !== "job_finished") return event.payload;
+  const { payload } = event;
+  // An explanation (from a later change) and the raw answer are kept out of the events.
+  if (payload.outcome === "succeeded") return { outcome: payload.outcome, usage: payload.usage };
+  const { outcome, reason, usage } = payload;
   return { outcome, reason, usage };
 }

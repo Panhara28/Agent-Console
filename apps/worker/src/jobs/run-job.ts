@@ -107,7 +107,16 @@ class JobRun {
     let outcome: Outcome | null;
     try {
       this.reporter.stage("security_review");
-      outcome = await this.review();
+      // Running anything else as a review would answer the wrong question and cost money.
+      outcome =
+        this.job.type === "security_review"
+          ? await this.review()
+          : {
+              ok: false,
+              reason: "agent_error",
+              detail: "This worker can't run this kind of job yet.",
+              usage: { ...NO_USAGE, costFinal: true },
+            };
       if (this.stopReason === "lost") outcome = null;
     } catch (err) {
       outcome = this.stopReason === "lost" ? null : this.failure(err);
@@ -193,6 +202,8 @@ class JobRun {
     const { jobId, type, limits } = this.job;
     const { signal } = this.stopper;
     if (signal.aborted) throw new Stopped();
+    // finish() lets only reviews get here.
+    if (type !== "security_review") throw new Error("Not a review");
     const run = this.deps.runner.run({ jobId, type, limits, source, signal });
     let ended = false;
     try {

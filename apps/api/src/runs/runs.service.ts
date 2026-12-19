@@ -46,6 +46,7 @@ const RUN_SELECT = {
   repository: { select: { owner: true, name: true } },
   startedById: true,
   type: true,
+  findingId: true,
   status: true,
   stage: true,
   commitSha: true,

@@ -3,7 +3,7 @@ import { IdSchema } from "./ids";
 
 export const RunIdParamSchema = IdSchema;
 
-export const RUN_TYPES = ["security_review"] as const;
+export const RUN_TYPES = ["security_review", "explain_finding"] as const;
 export const RunTypeSchema = z.enum(RUN_TYPES);
 export type RunType = z.infer<typeof RunTypeSchema>;
 
@@ -62,6 +62,8 @@ export const RunSchema = z
     repository: z.object({ owner: z.string(), name: z.string() }).strict(),
     startedById: z.string(),
     type: RunTypeSchema,
+    /** The finding an explain_finding run is about; null for other runs. */
+    findingId: z.string().nullable(),
     status: RunStatusSchema,
     stage: RunStageSchema,
     /** The commit under review; null until the worker has asked for the source. */

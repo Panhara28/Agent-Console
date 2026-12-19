@@ -78,17 +78,19 @@ export function RunDetail({ runId }: Readonly<{ runId: string }>) {
       <Section title="Pipeline">
         <Pipeline run={run} stage={stream.stage ?? run.stage} />
       </Section>
-      <Section title="Findings">
-        {run.status === "succeeded" && <RunFindings runId={runId} />}
-        {run.status === "failed" && (
-          <p className="text-sm text-muted-foreground">The run failed, so it has no findings.</p>
-        )}
-        {!isFinished(run) && (
-          <p className="text-sm text-muted-foreground">
-            {stream.provisional} reported so far. They appear here if the run succeeds.
-          </p>
-        )}
-      </Section>
+      {run.type === "security_review" && (
+        <Section title="Findings">
+          {run.status === "succeeded" && <RunFindings runId={runId} />}
+          {run.status === "failed" && (
+            <p className="text-sm text-muted-foreground">The run failed, so it has no findings.</p>
+          )}
+          {!isFinished(run) && (
+            <p className="text-sm text-muted-foreground">
+              {stream.provisional} reported so far. They appear here if the run succeeds.
+            </p>
+          )}
+        </Section>
+      )}
       <Section title="Log">
         <RunLog run={run} stream={stream} />
       </Section>

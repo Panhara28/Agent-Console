@@ -7,6 +7,7 @@ const run = {
   repository: { owner: "o", name: "n" },
   startedById: "u1",
   type: "security_review",
+  findingId: null,
   status: "running",
   stage: "security_review",
   commitSha: null,
