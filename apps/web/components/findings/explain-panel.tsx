@@ -30,6 +30,12 @@ function failure(error: unknown): string {
     // The API's own wording names the limit that was reached.
     const limit = error.code === REVIEW_LIMIT_REACHED && error.body;
     if (limit && typeof limit === "object" && "message" in limit) return String(limit.message);
+    // A refusal the API explains in its own words, such as a disabled repository or a review
+    // whose commit isn't known.
+    if (error.status === 409 && error.body && typeof error.body === "object") {
+      const { message } = error.body as { message?: unknown };
+      if (typeof message === "string") return message;
+    }
     if (error.status === 503) return "Agent jobs are off.";
     if (error.status === 403) return "Your role can't start explanations.";
   }
