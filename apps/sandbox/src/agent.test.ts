@@ -85,4 +85,11 @@ describe("taskPrompt", () => {
     const json = prompt.slice(prompt.indexOf("```json\n") + 8, prompt.lastIndexOf("\n```"));
     expect(JSON.parse(json)).toEqual(finding);
   });
+
+  it("escapes the separators that JSON leaves raw", () => {
+    const odd = { ...finding, fix: "a\u0085b\u2028c\u2029d" };
+    const prompt = taskPrompt("Explain it.", odd);
+    expect(prompt).not.toMatch(/[\u0085\u2028\u2029]/);
+    expect(prompt).toContain("a\\u0085b\\u2028c\\u2029d");
+  });
 });
