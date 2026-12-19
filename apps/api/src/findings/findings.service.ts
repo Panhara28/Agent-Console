@@ -33,7 +33,7 @@ export class FindingsService {
     return toFinding(row);
   }
 
-  /** Accepts the risk of an open finding. The reason is kept in the audit log. */
+  /** The latest explanation of a finding, and the latest explain run (which may still be active). */
   async explanation(findingId: string): Promise<FindingExplanationResponse> {
     await this.get(findingId);
     const [explanation, run] = await Promise.all([
@@ -57,6 +57,7 @@ export class FindingsService {
     });
   }
 
+  /** Accepts the risk of an open finding. The reason is kept in the audit log. */
   async ignore(id: string, reason: string, userId: string, client: ClientInfo): Promise<Finding> {
     return this.prisma.$transaction(async (tx) => {
       // The role may have changed since the access guard read it.
