@@ -131,7 +131,7 @@ export class WebhookService {
         }
         throw err;
       }
-      const applied = await apply(tx, repositoryId);
+      const applied = await apply(tx, repositoryId, this.audit);
       await this.audit.record(
         {
           actor: { type: "system", id: "github" },

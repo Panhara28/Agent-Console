@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AuditService } from "../audit/audit.service";
 import type { Prisma } from "../generated/prisma/client";
 import { checkSuiteEvent, workflowRunEvent } from "./events/ci.event";
 import { deploymentStatusEvent } from "./events/deployment-status.event";
@@ -8,7 +9,12 @@ import { pullRequestEvent } from "./events/pull-request.event";
  * Applies one event to a repository, inside the webhook transaction and under the repository's
  * row lock. Returns false when the stored state is already newer, so nothing was changed.
  */
-export type ApplyEvent = (tx: Prisma.TransactionClient, repositoryId: string) => Promise<boolean>;
+export type ApplyEvent = (
+  tx: Prisma.TransactionClient,
+  repositoryId: string,
+  /** For effects beyond the stored state, such as a finding that a merged fix closes. */
+  audit: AuditService,
+) => Promise<boolean>;
 
 export interface WebhookEvent {
   /** The actions that can change what we store; every other action is ignored. */

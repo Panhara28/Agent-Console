@@ -9,6 +9,7 @@ import { APP_CONFIG } from "../config/config.module";
 import type { AppConfig } from "../config/env";
 import { PrismaService } from "../prisma/prisma.service";
 import { FixPlanExpiry } from "./fix-plan-expiry";
+import { FixPublisher } from "./fix-publisher";
 import { JobDispatcher } from "./job-dispatcher.service";
 import { JOB_LOG_RETENTION_MS, REQUEUE_AFTER_MS, START_DEADLINE_MS } from "./job-policy";
 import { JobsService } from "./jobs.service";
@@ -38,6 +39,7 @@ export class JobSweeper implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly jobs: JobsService,
     private readonly dispatcher: JobDispatcher,
     private readonly plans: FixPlanExpiry,
+    private readonly publisher: FixPublisher,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     @Inject(SWEEP_INTERVAL_MS) private readonly intervalMs: number | null,
   ) {}
@@ -68,6 +70,7 @@ export class JobSweeper implements OnApplicationBootstrap, OnModuleDestroy {
       const expired = await this.plans.expireDue(now);
       if (expired > 0) this.logger.log(`${expired} fix plans expired`);
     });
+    await this.step("publishing changes", () => this.publisher.recover(now));
     await this.step("pruning idempotency keys", () => this.pruneIdempotencyKeys(now));
     await this.step("pruning job events", () => this.pruneJobEvents(now));
     await this.step("pruning raw results", () => this.pruneRawResults(now));
