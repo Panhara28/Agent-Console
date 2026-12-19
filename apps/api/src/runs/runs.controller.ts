@@ -3,6 +3,8 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   Post,
   Query,
@@ -11,6 +13,8 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import {
+  type ApprovePlanRequest,
+  ApprovePlanRequestSchema,
   EmptyBodySchema,
   FindingIdParamSchema,
   type FindingListQuery,
@@ -24,8 +28,16 @@ import {
   type RunListQuery,
   RunListQuerySchema,
   type RunPage,
+  type RejectPlanRequest,
+  RejectPlanRequestSchema,
 } from "@agent-console/shared";
-import { Audited, Authenticated, OPERATOR_ROLES, Roles } from "../access/access.decorators";
+import {
+  APPROVER_ROLES,
+  Audited,
+  Authenticated,
+  OPERATOR_ROLES,
+  Roles,
+} from "../access/access.decorators";
 import {
   clientInfo,
   headerValue,
@@ -98,6 +110,31 @@ export class RunsController {
     const { status, body } = await this.runs.startFix(id, userId, key, clientInfo(req));
     res.status(status);
     return body;
+  }
+
+  /** The plan is approved and its fix is queued. 403 `self_approval_forbidden`, 409 `plan_not_awaiting`. */
+  @Roles(...APPROVER_ROLES)
+  @Audited("fix_plan.approved")
+  @Post("runs/:id/fix/approve")
+  @HttpCode(HttpStatus.OK)
+  approveFix(
+    @Param("id", new ZodValidationPipe(RunIdParamSchema)) id: string,
+    @Body(new ZodValidationPipe(ApprovePlanRequestSchema)) body: ApprovePlanRequest,
+    @Req() req: HttpRequest,
+  ): Promise<RunFixResponse> {
+    return this.runs.approveFix(id, body, requireAuth(req).userId, clientInfo(req));
+  }
+
+  @Roles(...APPROVER_ROLES)
+  @Audited("fix_plan.rejected")
+  @Post("runs/:id/fix/reject")
+  @HttpCode(HttpStatus.OK)
+  rejectFix(
+    @Param("id", new ZodValidationPipe(RunIdParamSchema)) id: string,
+    @Body(new ZodValidationPipe(RejectPlanRequestSchema)) body: RejectPlanRequest,
+    @Req() req: HttpRequest,
+  ): Promise<RunFixResponse> {
+    return this.runs.rejectFix(id, body, requireAuth(req).userId, clientInfo(req));
   }
 
   @Authenticated()

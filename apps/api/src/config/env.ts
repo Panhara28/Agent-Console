@@ -181,6 +181,14 @@ const envSchema = z
     REDIS_URL: redisUrlSchema,
     GITHUB_WEBHOOK_SECRET: webhookSecretSchema,
     WORKER_API_TOKEN: workerTokenSchema,
+    /**
+     * The person who asked for a plan can't approve it. Turn off only for a team of one: the audit
+     * row of such an approval says so.
+     */
+    APPROVAL_SEPARATION_OF_DUTIES: z
+      .enum(["true", "false"])
+      .default("true")
+      .transform((value) => value === "true"),
     GITHUB_APP_ID: optionalString.pipe(
       z
         .string()
