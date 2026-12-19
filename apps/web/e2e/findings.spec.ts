@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import { signInAndWait, startReview } from "./review";
 import { readyUser } from "./users";
-import { startJob } from "./worker";
+import { explainRunOf, startJob } from "./worker";
 
 const HOSTILE = '<img src=x onerror="window.hacked=1"><script>window.hacked=1</script>';
 
@@ -10,7 +10,7 @@ test("an admin ignores a finding with a reason; a viewer can't", async ({ page, 
   await signInAndWait(page);
   const { name, runId } = await startReview(page);
   const title = `${HOSTILE} ${randomBytes(6).toString("hex")}`;
-  const report = await startJob(runId);
+  const report = await startJob(runId, { source: true });
   await report([
     {
       seq: 1,
@@ -41,7 +41,6 @@ test("an admin ignores a finding with a reason; a viewer can't", async ({ page, 
   await expect(card).toContainText(`e2e-org/${name}`);
   await expect(card).toContainText("a⟨U+202E⟩b");
   await expect(card.getByRole("button", { name: "Fix it" })).toBeDisabled();
-  await expect(card.getByRole("button", { name: "Explain" })).toBeDisabled();
   // Hostile text stays text: no element, no link, no script.
   await expect(page.locator("main img, main script, main a[href^='javascript']")).toHaveCount(0);
   expect(await page.evaluate(() => "hacked" in window)).toBe(false);
@@ -50,7 +49,33 @@ test("an admin ignores a finding with a reason; a viewer can't", async ({ page, 
   await signInAndWait(viewer, await readyUser("viewer"));
   await viewer.goto(`/runs/${runId}`);
   await expect(viewer.getByRole("button", { name: "Ignore" })).toBeDisabled();
+  await viewer.getByRole("button", { name: "Explain", exact: true }).click();
+  await expect(viewer.getByRole("button", { name: "Start explanation" })).toBeDisabled();
   await viewer.context().close();
+
+  // Explain: asked for here, answered by the (played) worker, shown as text.
+  await card.getByRole("button", { name: "Explain", exact: true }).click();
+  await expect(card).toContainText("It hasn't been explained yet.");
+  await card.getByRole("button", { name: "Start explanation" }).click();
+  await expect(card).toContainText("Explaining…");
+  const explain = await startJob(await explainRunOf(runId));
+  await explain([
+    {
+      seq: 1,
+      type: "job_finished",
+      payload: {
+        outcome: "succeeded",
+        usage: { turns: 1, inputTokens: 1, outputTokens: 1, costUsd: 0.01 },
+        explanation: { exploitable: "no", text: `Not reachable. ${HOSTILE}` },
+      },
+    },
+  ]);
+  const explanation = card.getByRole("region", { name: "Explanation" });
+  await expect(explanation).toContainText("Not exploitable");
+  await expect(explanation).toContainText("Not reachable. <img src=x");
+  await expect(card.getByRole("button", { name: "Explain again" })).toBeEnabled();
+  await expect(page.locator("main img, main script")).toHaveCount(0);
+  expect(await page.evaluate(() => "hacked" in window)).toBe(false);
 
   await card.getByRole("button", { name: "Ignore" }).click();
   await card.getByRole("textbox").fill("too short");
