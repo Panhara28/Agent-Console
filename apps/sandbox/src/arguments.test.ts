@@ -1,4 +1,4 @@
-import { parseArguments } from "./arguments.js";
+import { inputFitsJob, parseArguments } from "./arguments.js";
 
 describe("parseArguments", () => {
   const ok = ["--type", "security_review", "--max-turns", "60", "--max-budget-usd", "5"];
@@ -37,5 +37,18 @@ describe("parseArguments", () => {
     ["a budget that isn't a number", [...ok.slice(0, 4), "--max-budget-usd", "five"]],
   ])("refuses %s", (_, argv) => {
     expect(() => parseArguments(argv)).toThrow("Unexpected arguments");
+  });
+});
+
+describe("inputFitsJob", () => {
+  it.each([
+    ["security_review", false, true],
+    ["security_review", true, false],
+    ["explain_finding", true, true],
+    ["explain_finding", false, false],
+    ["plan_fix", true, true],
+    ["plan_fix", false, false],
+  ] as const)("%s with a finding %s: %s", (type, hasFinding, fits) => {
+    expect(inputFitsJob(type, hasFinding)).toBe(fits);
   });
 });

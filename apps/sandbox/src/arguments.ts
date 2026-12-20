@@ -16,6 +16,11 @@ const FLAGS: Record<string, keyof SandboxArguments> = {
   "--max-budget-usd": "maxBudgetUsd",
 };
 
+/** An explanation or a plan needs its finding, and a review has none to take. */
+export function inputFitsJob(type: SandboxArguments["type"], hasFinding: boolean): boolean {
+  return (type !== "security_review") === hasFinding;
+}
+
 export function parseArguments(argv: readonly string[]): SandboxArguments {
   if (argv.length !== 6) throw new Error("Unexpected arguments");
   const values: Record<string, string> = {};
