@@ -29,6 +29,13 @@ export const PLAN_NOT_AWAITING = "plan_not_awaiting" as const;
 export const FIX_ALREADY_ACTIVE = "fix_already_active" as const;
 export const FINDING_NOT_OPEN = "finding_not_open" as const;
 
+/**
+ * The key under which two paths are the same file on a case-insensitive, normalising disk: NFKC
+ * (so a long s or a ligature becomes its plain letters) and lower case. Not full Unicode case
+ * folding, but the compatibility forms are covered.
+ */
+export const foldPath = (path: string) => path.normalize("NFKC").toLowerCase();
+
 const ChangePathSchema = z.string().superRefine((path, context) => {
   const problem = changePathProblem(path);
   if (problem) context.addIssue({ code: "custom", message: `The path ${problem}` });
@@ -61,7 +68,19 @@ export type FixPlanResult = z.infer<typeof FixPlanResultSchema>;
  */
 const DENIED_ROOT_DIRECTORIES = [".github"] as const;
 const DENIED_DIRECTORIES = [".claude", ".cursor", ".vscode", ".devcontainer"] as const;
+/** Lock files and package-manager or hook settings: they run code or change what is installed. */
+const DENIED_DIRECTORIES_MORE = [".husky"] as const;
 const DENIED_NAMES = [
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  ".npmrc",
+  ".pnpmrc",
+  ".yarnrc",
+  ".yarnrc.yml",
   ".gitmodules",
   ".gitattributes",
   ".mcp.json",
@@ -98,12 +117,13 @@ export function changePathProblem(path: string): string | null {
     return "has a segment that Windows reads as another name";
   }
   if (segments.some((segment) => /~\d/.test(segment))) return "has a short-name segment";
-  const lower = segments.map((segment) => segment.toLowerCase());
+  const lower = segments.map((segment) => foldPath(segment));
   if (lower.includes(".git")) return "is inside .git";
   const last = lower.at(-1) ?? "";
   if (
     DENIED_ROOT_DIRECTORIES.some((name) => lower[0] === name) ||
     DENIED_DIRECTORIES.some((name) => lower.includes(name)) ||
+    DENIED_DIRECTORIES_MORE.some((name) => lower.includes(name)) ||
     (DENIED_NAMES as readonly string[]).includes(last)
   ) {
     return "is a file the agent may not change";
@@ -119,6 +139,15 @@ const FileTextSchema = untrustedText(MAX_CHANGE_FILE_BYTES).refine(
   "must be text without NUL, at most 256 KB",
 );
 
+/**
+ * Text that an edit adds: no control, direction or zero-width character, which would hide code
+ * from the reviewer (the "Trojan Source" attacks). Tabs and line breaks are fine.
+ */
+const AddedTextSchema = FileTextSchema.refine(
+  (text) => !HIDING.test(text),
+  "has a control or direction character",
+);
+
 /** One edit in an implement_fix answer. The sandbox applies them; the agent never writes a file. */
 export const ChangeEditSchema = z.discriminatedUnion("kind", [
   /** `oldText` must occur exactly once in the file. */
@@ -127,10 +156,12 @@ export const ChangeEditSchema = z.discriminatedUnion("kind", [
       kind: z.literal("replace"),
       path: ChangePathSchema,
       oldText: FileTextSchema.min(1),
-      newText: FileTextSchema,
+      newText: AddedTextSchema,
     })
     .strict(),
-  z.object({ kind: z.literal("create"), path: ChangePathSchema, content: FileTextSchema }).strict(),
+  z
+    .object({ kind: z.literal("create"), path: ChangePathSchema, content: AddedTextSchema })
+    .strict(),
   z.object({ kind: z.literal("delete"), path: ChangePathSchema }).strict(),
 ]);
 export type ChangeEdit = z.infer<typeof ChangeEditSchema>;
@@ -171,7 +202,7 @@ export const ChangeFilesSchema = z
     const seen = new Set<string>();
     let bytes = 0;
     for (const file of files) {
-      const key = file.path.normalize("NFC").toLowerCase();
+      const key = foldPath(file.path);
       if (seen.has(key)) {
         context.addIssue({ code: "custom", message: "A path appears twice" });
         return;

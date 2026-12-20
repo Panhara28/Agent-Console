@@ -1,6 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { AGENT_HOME, runAgent } from "./agent.js";
 import { inputFitsJob, parseArguments, type SandboxArguments } from "./arguments.js";
+import { changeLines, changeMessages } from "./implement.js";
 import { prepareSource } from "./prepare.js";
 
 // The image's entry point, as the non-root user. Stdout is read by the worker, through the
@@ -22,12 +23,21 @@ async function main(): Promise<number> {
   const { message, input } = await prepareSource(process.stdin, REPOSITORY);
   process.stdout.write(`${JSON.stringify(message)}\n`);
   if (message.type !== "source_checked" || !message.check.ok) return 1;
-  if (!inputFitsJob(args.type, input?.finding !== undefined)) {
+  const has = { finding: input?.finding !== undefined, plan: input?.plan !== undefined };
+  if (!inputFitsJob(args.type, has)) {
     process.stderr.write("The input doesn't fit the job\n");
     return 2;
   }
   // Its stream-json lines follow the message line. Its exit code is the sandbox's.
-  return runAgent(args, REPOSITORY, process.stdout, input?.finding);
+  const { code, answer } = await runAgent(args, REPOSITORY, process.stdout, {
+    ...(input?.finding === undefined ? {} : { finding: input.finding }),
+    ...(input?.plan === undefined ? {} : { plan: input.plan }),
+  });
+  if (args.type !== "implement_fix" || code !== 0 || input === undefined) return code;
+  // The edits of its answer, applied here to the checked source: after its last line.
+  const messages = await changeMessages(answer, REPOSITORY, input.entries);
+  for (const line of changeLines(messages)) process.stdout.write(`${line}\n`);
+  return 0;
 }
 
 main().then(

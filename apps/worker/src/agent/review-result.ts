@@ -2,6 +2,7 @@ import {
   type AgentFinding,
   type ExplanationResult,
   ExplanationResultSchema,
+  parseOnlyBlock,
   ReviewResultSchema,
 } from "@agent-console/shared";
 
@@ -18,36 +19,4 @@ export function parseReviewResult(answer: string): AgentFinding[] | null {
 export function parseExplanationResult(answer: string): ExplanationResult | null {
   const result = ExplanationResultSchema.safeParse(parseOnlyBlock(answer));
   return result.success ? result.data : null;
-}
-
-function parseOnlyBlock(answer: string): unknown {
-  const block = onlyJsonBlock(answer);
-  if (block === null) return null;
-  try {
-    return JSON.parse(block);
-  } catch {
-    return null;
-  }
-}
-
-/** Line by line, so the time it takes grows only with the length of a hostile answer. */
-function onlyJsonBlock(answer: string): string | null {
-  let found: string | null = null;
-  let open: { json: boolean; lines: string[] } | null = null;
-  for (const line of answer.split(/\r?\n/)) {
-    const text = line.trimEnd();
-    if (open === null) {
-      if (text.startsWith("```")) open = { json: text === "```json", lines: [] };
-    } else if (text === "```") {
-      if (open.json) {
-        if (found !== null) return null;
-        found = open.lines.join("\n");
-      }
-      open = null;
-    } else {
-      open.lines.push(line);
-    }
-  }
-  // A block that never closes was cut off.
-  return open === null ? found : null;
 }

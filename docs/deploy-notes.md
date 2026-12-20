@@ -163,6 +163,8 @@ UPDATE `Job` SET `type` = 'security_review' WHERE `type` = 'explain_finding';
 
 **Fix flow, part 7 (5b-1a).** The sandbox image knows the `plan_fix` job: a new task file `plan-fix.md` in `/opt/kit` (one line added to the image's `COPY`), and the broker accepts `type=plan_fix`. This changes the image, so build and publish it again, then give the broker the new `SANDBOX_IMAGE` digest. Nothing sends such a job until the worker step 5b-2. `implement_fix` comes in 5b-1b.
 
+**Fix flow, part 8 (5b-1b).** The sandbox image also knows `implement_fix`: the task file `implement-fix.md` (one more name in the image's `COPY`), the approved plan as input, and an edit applier that turns the agent's answer into a change set after the agent has ended. The broker accepts `type=implement_fix`. Build and publish the image again, and give the broker its new `SANDBOX_IMAGE` digest (together with 5b-1a's, one image). Nothing sends such a job until the worker step 5b-2.
+
 **Configuration.** Leave `WORKER_API_TOKEN` empty until the sandbox is approved (PR 3e): empty turns agent jobs off. Later, generate it with `openssl rand -hex 32` and give it only to `api` and `worker`. The API accepts one value at a time, so a change interrupts running jobs: wait until none is running.
 
 The worker also needs `WORKER_API_URL`, the API's origin on the private network (`http://api:4000` in Compose), `REDIS_URL` with its own restricted Redis user, and `NODE_ENV=production`. Give it nothing else: with jobs on, it refuses to start if its environment has a database, GitHub App, webhook or Anthropic secret. Today every service shares one environment file, so split it first (see `docs/follow-ups.md`).

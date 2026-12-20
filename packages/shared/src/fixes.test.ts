@@ -64,6 +64,13 @@ describe("changePathProblem", () => {
     [".gitmodules", ".gitmodules"],
     [".gitattributes", ".GitAttributes"],
     [".mcp.json", ".mcp.json"],
+    ["a long s in a protected name", ".mcp.j\u017fon"],
+    ["a long s in a protected folder", ".v\u017fcode/settings.json"],
+    ["the Kelvin sign in a protected name", "\u212a/.gitmodules"],
+    ["a lock file", "web/pnpm-lock.yaml"],
+    ["package-lock.json", "package-lock.json"],
+    [".npmrc", "pkg/.npmrc"],
+    ["a git hook folder", ".husky/pre-commit"],
     ["a path over 1,024 bytes", `${"a/".repeat(600)}x`],
   ])("refuses %s", (_, path) => {
     expect(changePathProblem(path)).not.toBeNull();
@@ -203,5 +210,22 @@ describe("ChangeFilesSchema", () => {
     const big = ["a", "b", "c", "d", "e"].map((n) => f(`${n}.txt`, "x".repeat(250_000)));
     expect(ChangeFilesSchema.safeParse(big).success).toBe(false);
     expect(ChangeFilesSchema.safeParse([]).success).toBe(false);
+  });
+});
+
+describe("ImplementResultSchema's added text", () => {
+  const edit = { kind: "replace", path: "a.ts", oldText: "a", newText: "b" };
+
+  it.each([
+    ["a right-to-left override in new text", { ...edit, newText: "x\u202ey" }],
+    ["a zero-width space in new text", { ...edit, newText: "x\u200by" }],
+    ["a control character in a new file", { kind: "create", path: "n.ts", content: "x\u0001y" }],
+  ])("refuses %s", (_, change) => {
+    expect(ImplementResultSchema.safeParse({ summary: "s", edits: [change] }).success).toBe(false);
+  });
+
+  it("accepts tabs and line breaks, and old text that has such characters", () => {
+    const ok = [{ ...edit, oldText: "a\u202e", newText: "b\t\r\n" }];
+    expect(ImplementResultSchema.safeParse({ summary: "s", edits: ok }).success).toBe(true);
   });
 });

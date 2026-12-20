@@ -3,7 +3,7 @@ import { z } from "zod";
 /** The broker's arguments to the image. Fixed in shape: anything else stops the sandbox. */
 const ArgumentsSchema = z
   .object({
-    type: z.enum(["security_review", "explain_finding", "plan_fix"]),
+    type: z.enum(["security_review", "explain_finding", "plan_fix", "implement_fix"]),
     maxTurns: z.coerce.number().int().min(1).max(60),
     maxBudgetUsd: z.coerce.number().positive().max(5),
   })
@@ -16,9 +16,15 @@ const FLAGS: Record<string, keyof SandboxArguments> = {
   "--max-budget-usd": "maxBudgetUsd",
 };
 
-/** An explanation or a plan needs its finding, and a review has none to take. */
-export function inputFitsJob(type: SandboxArguments["type"], hasFinding: boolean): boolean {
-  return (type !== "security_review") === hasFinding;
+/**
+ * An explanation or a plan needs its finding, an implementation its finding and its approved plan,
+ * and a review has neither to take.
+ */
+export function inputFitsJob(
+  type: SandboxArguments["type"],
+  has: { finding: boolean; plan: boolean },
+): boolean {
+  return has.finding === (type !== "security_review") && has.plan === (type === "implement_fix");
 }
 
 export function parseArguments(argv: readonly string[]): SandboxArguments {

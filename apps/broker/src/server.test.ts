@@ -121,12 +121,15 @@ describe("the broker", () => {
     expect(run.slice(-4)).toEqual(["--max-turns", "60", "--max-budget-usd", "5"]);
   });
 
-  it("passes a plan_fix job's type on to the sandbox", async () => {
-    await lines(await post("x", { query: QUERY.replace("security_review", "plan_fix") }));
-    const run = docker.commands.find((command) => command[0] === "run") ?? [];
-    expect(run.slice(-6)[0]).toBe("--type");
-    expect(run.slice(-6)[1]).toBe("plan_fix");
-  });
+  it.each(["plan_fix", "implement_fix"])(
+    "passes a %s job's type on to the sandbox",
+    async (type) => {
+      await lines(await post("x", { query: QUERY.replace("security_review", type) }));
+      const run = docker.commands.find((command) => command[0] === "run") ?? [];
+      expect(run.slice(-6)[0]).toBe("--type");
+      expect(run.slice(-6)[1]).toBe(type);
+    },
+  );
 
   it("kills the sandbox at its time limit", async () => {
     await start("setInterval(() => {}, 1000)");
@@ -202,12 +205,6 @@ describe("the broker", () => {
   it.each([
     ["a wrong token", { token: "wrong" }, 401],
     ["an unknown type", { query: QUERY.replace("security_review", "merge") }, 400],
-    // Carrying out a plan is a later step.
-    [
-      "a type that isn't built yet",
-      { query: QUERY.replace("security_review", "implement_fix") },
-      400,
-    ],
     ["an unknown parameter", { query: `${QUERY}&image=evil` }, 400],
     ["a negative cost", { query: QUERY.replace("maxCostUsd=5", "maxCostUsd=-1") }, 400],
   ])("refuses %s", async (_, options: Post, status) => {
