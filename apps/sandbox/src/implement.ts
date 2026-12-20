@@ -7,8 +7,8 @@ import {
 } from "@agent-console/shared";
 import { applyEdits, EditError } from "./apply-edits.js";
 
-/** The answer's text. The edits of a change set hold at most 1 MB, so this is generous. */
-export const MAX_ANSWER_BYTES = 4 * 1024 * 1024;
+/** The answer's text: its line, JSON-escaped, must fit the broker's line limit. */
+export const MAX_ANSWER_BYTES = 900 * 1024;
 
 const refused = (reason: string): SandboxChangeMessage[] => [{ type: "change_refused", reason }];
 

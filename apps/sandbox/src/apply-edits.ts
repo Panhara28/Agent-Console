@@ -1,9 +1,11 @@
 import { constants } from "node:fs";
+import { createHash } from "node:crypto";
 import { lstat, open, realpath } from "node:fs/promises";
 import { join, sep } from "node:path";
 import {
   type ChangeFile,
   ChangeSetSchema,
+  foldPath,
   type ChangeSet,
   MAX_CHANGE_FILE_BYTES,
   type ImplementResult,
@@ -25,7 +27,7 @@ export class EditError extends Error {
 }
 
 /** The key under which two paths are the same file on a case-insensitive, normalising disk. */
-const fold = (path: string) => path.normalize("NFC").toLowerCase();
+const fold = foldPath;
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
 interface Tree {
@@ -33,14 +35,15 @@ interface Tree {
   keys: Set<string>;
   /** Every directory on the way to one of them, folded. */
   directories: Set<string>;
-  /** Exact path to kind. */
-  entries: Map<string, SourceEntry["kind"]>;
+  /** Exact path to its entry. */
+  entries: Map<string, SourceEntry>;
 }
 
 function indexTree(entries: readonly SourceEntry[]): Tree {
   const tree: Tree = { keys: new Set(), directories: new Set(), entries: new Map() };
-  for (const { path, kind } of entries) {
-    tree.entries.set(path, kind);
+  for (const entry of entries) {
+    const { path } = entry;
+    tree.entries.set(path, entry);
     tree.keys.add(fold(path));
     const parts = path.split("/");
     for (let i = 1; i < parts.length; i += 1)
@@ -58,7 +61,7 @@ interface Original {
  * A plain file of the checked source, read without following a link. No parent may be a link, and
  * the real path of the parent stays inside the root.
  */
-async function readOriginal(root: string, path: string, n: number): Promise<Original> {
+async function readOriginal(root: string, path: string, sha: string, n: number): Promise<Original> {
   const unreadable = new EditError(`Edit ${n}: the file can't be read as text`);
   const parts = path.split("/");
   try {
@@ -70,14 +73,24 @@ async function readOriginal(root: string, path: string, n: number): Promise<Orig
     }
     const parent = await realpath(current);
     if (parent !== realRoot && !parent.startsWith(realRoot + sep)) throw unreadable;
-    const file = await open(join(root, path), constants.O_RDONLY | constants.O_NOFOLLOW);
+    const file = await open(
+      join(root, path),
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
     try {
       const stat = await file.stat();
       if (!stat.isFile()) throw unreadable;
       if (stat.size > MAX_CHANGE_FILE_BYTES) {
         throw new EditError(`Edit ${n}: the file is too large to change`);
       }
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.readFile());
+      const bytes = await file.readFile();
+      // The unpacked file may be GitHub's export of the blob (line endings, `$Id$`), which the
+      // check accepts: an edit must start from the commit's own bytes, or it would rewrite them.
+      const blob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+      if (blob !== sha) {
+        throw new EditError(`Edit ${n}: the file isn't the commit's own text (an export setting)`);
+      }
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       if (text.includes("\u0000")) throw unreadable;
       return { text, mode: (stat.mode & 0o111) === 0 ? "100644" : "100755" };
     } finally {
@@ -132,10 +145,11 @@ export async function applyEdits(
 
     let state = touched(path);
     if (state === undefined) {
-      if (tree.entries.get(path) !== "file") {
+      const entry = tree.entries.get(path);
+      if (entry?.kind !== "file") {
         throw new EditError(`Edit ${n}: the path isn't a file of the reviewed commit`);
       }
-      const original = await readOriginal(root, path, n);
+      const original = await readOriginal(root, path, entry.sha, n);
       state = {
         action: edit.kind === "delete" ? "delete" : "modify",
         mode: original.mode,

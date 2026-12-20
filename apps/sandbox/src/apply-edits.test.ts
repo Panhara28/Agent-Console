@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, symlink, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,6 +6,10 @@ import type { ImplementResult, SourceEntry } from "@agent-console/shared";
 import { applyEdits, EditError } from "./apply-edits.js";
 
 const SHA = "a".repeat(40);
+const blobSha = (content: string | Buffer) => {
+  const bytes = Buffer.from(content);
+  return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+};
 
 describe("applyEdits", () => {
   let root: string;
@@ -15,7 +20,7 @@ describe("applyEdits", () => {
     await mkdir(join(root, path, ".."), { recursive: true });
     await writeFile(join(root, path), text);
     await chmod(join(root, path), mode);
-    entries.push({ path, kind: "file", sha: SHA });
+    entries.push({ path, kind: "file", sha: blobSha(text) });
   }
 
   beforeEach(async () => {
@@ -27,6 +32,7 @@ describe("applyEdits", () => {
     await put("bin/run.sh", "echo\n", 0o755);
     await put("Dir/Present.txt", "x\n");
     await put("caf\u00e9.ts", "x\n");
+    await put("assets.txt", "x\n");
     await writeFile(join(outside, "secret.txt"), "secret");
     await symlink(join(outside, "secret.txt"), join(root, "link.txt"));
     entries.push({ path: "link.txt", kind: "link", sha: SHA });
@@ -63,6 +69,14 @@ describe("applyEdits", () => {
       { kind: "replace", path: "src/a.ts", oldText: "uno\ntwo", newText: "UNO TWO" },
     ]);
     expect(set.files[0]?.content).toBe("UNO TWO\nthree\n");
+  });
+
+  it("refuses a file that isn't the commit's own bytes (an export setting rewrote it)", async () => {
+    await put("crlf.txt", "a\r\nb\r\n");
+    entries.pop();
+    entries.push({ path: "crlf.txt", kind: "file", sha: blobSha("a\nb\n") });
+    await refused([{ kind: "replace", path: "crlf.txt", oldText: "a", newText: "c" }], /own text/);
+    await refused([{ kind: "delete", path: "crlf.txt" }], /own text/);
   });
 
   it("keeps the executable bit of a file it changes", async () => {
@@ -123,7 +137,7 @@ describe("applyEdits", () => {
     await refused([{ kind: "replace", path: "data.bin", oldText: "a", newText: "c" }], /as text/);
     await mkdir(root, { recursive: true });
     await writeFile(join(root, "latin.txt"), Buffer.from([0x63, 0xe9]));
-    entries.push({ path: "latin.txt", kind: "file", sha: SHA });
+    entries.push({ path: "latin.txt", kind: "file", sha: blobSha(Buffer.from([0x63, 0xe9])) });
     await refused([{ kind: "replace", path: "latin.txt", oldText: "c", newText: "d" }], /as text/);
   });
 
@@ -146,6 +160,7 @@ describe("applyEdits", () => {
     ["a file as its parent", "src/a.ts/inner.ts"],
     ["a file as its parent, in another case", "SRC/A.ts/inner.ts"],
     ["a symbolic link", "link.txt"],
+    ["an existing path under a compatibility form of a letter", "a\u017fsets.txt"],
   ])("refuses to create a path that collides with %s", async (_, path) => {
     await refused([{ kind: "create", path, content: "x" }], /collides/);
   });

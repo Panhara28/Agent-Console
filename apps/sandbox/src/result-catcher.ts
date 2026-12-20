@@ -2,8 +2,8 @@
 // CLI's lines can hold a whole file the agent read, so a line is kept only up to a limit: a longer
 // one can't be the answer of a change, and is dropped without being kept in memory.
 
-/** An answer is at most 4 MiB; JSON escapes may double it. */
-export const MAX_RESULT_LINE_BYTES = 10 * 1024 * 1024;
+/** The broker ends a job whose sandbox writes a longer line, so a longer one is never the answer. */
+export const MAX_RESULT_LINE_BYTES = 1024 * 1024;
 
 export interface CliResult {
   success: boolean;

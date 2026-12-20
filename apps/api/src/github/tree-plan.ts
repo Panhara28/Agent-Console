@@ -1,4 +1,4 @@
-import { type ChangeFile, FILE_MODES } from "@agent-console/shared";
+import { type ChangeFile, FILE_MODES, foldPath } from "@agent-console/shared";
 
 export interface TreeEntry {
   path: string;
@@ -44,7 +44,7 @@ export interface PlannedChange {
   content?: string;
 }
 
-const fold = (name: string) => name.normalize("NFC").toLowerCase();
+const fold = foldPath;
 const isFileMode = (mode: string): mode is (typeof FILE_MODES)[number] =>
   (FILE_MODES as readonly string[]).includes(mode);
 

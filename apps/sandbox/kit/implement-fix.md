@@ -18,8 +18,8 @@ Each edit is one of:
 ## Limits
 
 - Paths are relative to the repository root, with `/` between folders: no `.` or `..` parts, no absolute paths, no backslashes, no `:`.
-- Never change anything under `.git`, `.github`, `.claude`, `.cursor`, `.vscode` or `.devcontainer`, and never change `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.mcp.json`, `.gitmodules` or `.gitattributes`, wherever they are. No change to a lock file or to the list of dependencies, and no new dependency.
-- At most 20 files, each at most 256 KB, 1 MB in all. Text only, with no NUL, and no control or direction characters other than line breaks and tabs.
+- Never change anything under `.git`, `.github`, `.claude`, `.cursor`, `.vscode` or `.devcontainer`, and never change `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.mcp.json`, `.gitmodules` or `.gitattributes`, wherever they are. No change to a lock file, a package manager's settings (`.npmrc`) or a git hook folder (`.husky`): those are refused. Don't change a manifest's dependencies or scripts, and add no dependency.
+- At most 20 files, each at most 256 KB. Your whole answer must stay under 900 KB, so keep each edit small: replace only the lines that change, and never replace a whole large file. Text only, with no NUL, and no control or direction characters other than line breaks and tabs.
 - Keep the file's line endings and its final newline as they are.
 
 ## Output

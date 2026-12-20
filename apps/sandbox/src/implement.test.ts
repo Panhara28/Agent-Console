@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +9,8 @@ const block = (value: unknown) => `Done.\n\n\`\`\`json\n${JSON.stringify(value)}
 
 describe("changeMessages", () => {
   let root: string;
-  const entries = [{ path: "a.ts", kind: "file" as const, sha: "b".repeat(40) }];
+  const sha = createHash("sha1").update("blob 6\0x = 1\n").digest("hex");
+  const entries = [{ path: "a.ts", kind: "file" as const, sha }];
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "impl-"));
     await mkdir(root, { recursive: true });
