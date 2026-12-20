@@ -9,7 +9,12 @@ import {
   NO_USAGE,
 } from "../agent/agent-runner.js";
 import { type Source, SourceError } from "../source/github-source.js";
-import { type ApiClient, ApiConflictError, ApiUnavailableError } from "./api-client.js";
+import {
+  type ApiClient,
+  ApiConflictError,
+  ApiRefusedError,
+  ApiUnavailableError,
+} from "./api-client.js";
 import { runJob } from "./run-job.js";
 
 const JOB = "019b2c1e-0000-7000-8000-000000000001";
@@ -365,6 +370,68 @@ describe("runJob", () => {
         expect(job.end()).toMatchObject({ outcome: "failed", reason: "agent_error" });
       },
     );
+
+    it("fails a change set that is too large to send without sending it", async () => {
+      let sent = false;
+      const big = {
+        summary: "s",
+        files: Array.from({ length: 5 }, (_, i) => ({
+          path: `f${i}.ts`,
+          action: "create" as const,
+          mode: "100644" as const,
+          content: "\u0001".repeat(200 * 1024),
+        })),
+      };
+      const job = setup({
+        api: {
+          start: async () => jobOf("implement_fix"),
+          changeSet: async () => {
+            sent = true;
+            return { files: 5 };
+          },
+        },
+        run: implemented({ ok: true, changeSet: big }),
+      });
+      await job.done();
+      expect(sent).toBe(false);
+      expect(job.end()).toMatchObject({ outcome: "failed", reason: "agent_error" });
+    });
+
+    it("fails without trying again when the API refuses the change set", async () => {
+      let tries = 0;
+      const job = setup({
+        api: {
+          start: async () => jobOf("implement_fix"),
+          changeSet: async () => {
+            tries += 1;
+            throw new ApiRefusedError(413);
+          },
+        },
+        run: implemented({ ok: true, changeSet }),
+      });
+      await job.done();
+      expect(tries).toBe(1);
+      expect(job.end()).toMatchObject({ outcome: "failed", reason: "agent_error" });
+    });
+
+    it("reports the time limit, not a success, when it passes while the change set is sent", async () => {
+      const job = setup({
+        limits: { timeLimitSeconds: 0.05 },
+        api: {
+          start: async () =>
+            jobOf("implement_fix", {
+              limits: { maxTurns: 3, maxCostUsd: 1, timeLimitSeconds: 0.05 },
+            }),
+          changeSet: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            return { files: 1 };
+          },
+        },
+        run: implemented({ ok: true, changeSet }),
+      });
+      await job.done();
+      expect(job.end()).toMatchObject({ outcome: "failed", reason: "time_limit" });
+    });
 
     it("reports nothing when the lease is lost while the change set is sent", async () => {
       const job = setup({

@@ -285,6 +285,42 @@ describe("BrokerRunner, an implement_fix job", () => {
     expect((await run(client, request)).result).toMatchObject({ outcome: "failed" });
   });
 
+  it("takes 21 change lines (20 files and the end) and fails on more", async () => {
+    const files = (n: number) => Array.from({ length: n }, (_, i) => file(`f${i}.ts`));
+    const twenty = fakeBroker([
+      out(checked),
+      ...(await success()),
+      ...files(20),
+      changeEnd(20),
+      end(),
+    ]);
+    expect((await run(twenty.client, request)).result).toMatchObject({ outcome: "completed" });
+    const more = fakeBroker([
+      out(checked),
+      ...(await success()),
+      ...files(21),
+      changeEnd(21),
+      end(),
+    ]);
+    expect((await run(more.client, request)).result).toMatchObject({ outcome: "failed" });
+  });
+
+  it("fails a complete, valid set whose lines came before the CLI's result", async () => {
+    const { client } = fakeBroker([out(checked), file(), changeEnd(), ...(await success()), end()]);
+    expect((await run(client, request)).result).toMatchObject({ outcome: "failed" });
+  });
+
+  it("doesn't take a change set when the broker says failed, even with exit code 0", async () => {
+    const { client } = fakeBroker([
+      out(checked),
+      ...(await success()),
+      file(),
+      changeEnd(),
+      end({ reason: "failed", exitCode: 0 }),
+    ]);
+    expect((await run(client, request)).result).toMatchObject({ outcome: "failed" });
+  });
+
   it.each(["security_review", "explain_finding", "plan_fix"] as const)(
     "fails a %s job whose sandbox writes a change line",
     async (type) => {

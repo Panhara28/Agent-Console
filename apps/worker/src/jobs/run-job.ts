@@ -226,7 +226,7 @@ class JobRun {
             ok: false,
             reason: "invalid_output",
             detail: result.change
-              ? `The sandbox couldn't apply the edits: ${result.change.reason}.`
+              ? `The sandbox couldn't apply the edits: ${JSON.stringify(result.change.reason)}.`
               : "The sandbox gave no change.",
             usage,
             rawResult: rawResult(),
@@ -272,11 +272,19 @@ class JobRun {
       detail,
       usage,
     });
+    // The worst case of the encoding (a quote or a backslash takes two bytes, a control character
+    // six) may pass the API's body limit: say so here, not with a 413 after the money is spent.
+    if (Buffer.byteLength(JSON.stringify(changeSet)) > MAX_CHANGE_SET_REQUEST_BYTES) {
+      return failed("The change set is too large to send.");
+    }
     for (let attempt = 1; ; attempt += 1) {
       try {
         await this.deps.api.changeSet(jobId, leaseId, changeSet);
+        // Sent after the time limit or a shutdown: the stop's own reason is what gets reported.
+        if (this.stopReason !== undefined && this.stopReason !== "lost") throw new Stopped();
         return { ...outcome, changeSet: undefined };
       } catch (err) {
+        if (err instanceof Stopped) throw err;
         if (err instanceof ApiConflictError && err.code === "job_lease_lost") this.stop("lost");
         if (err instanceof ApiConflictError || attempt >= CHANGE_SET_ATTEMPTS) {
           this.deps.log("warn", "the change set wasn't taken", { jobId, reason: messageOf(err) });
@@ -287,6 +295,7 @@ class JobRun {
           return failed("The API didn't take the change set.");
         }
         await sleep(this.deps.retryMs ?? CHANGE_SET_RETRY_MS, this.stopper.signal);
+        if (this.stopReason !== undefined) throw new Stopped();
       }
     }
   }
@@ -434,6 +443,8 @@ const INVALID_OUTPUT: Record<Exclude<RunType, "implement_fix">, string> = {
 
 /** Tries to give the API a change set, and the wait between two of them. */
 const CHANGE_SET_ATTEMPTS = 3;
+/** The API takes 2 MB; what is around the change set takes a little. */
+const MAX_CHANGE_SET_REQUEST_BYTES = 2 * 1024 * 1024 - 4_096;
 const CHANGE_SET_RETRY_MS = 2_000;
 
 /** Waits, or ends early without an error when the job is stopped. */

@@ -92,7 +92,7 @@ export class BrokerRunner implements AgentRunner {
         else if (changeLines.length > 0 || line.line.startsWith(CHANGE_PREFIX)) {
           if (!seenResult || type !== "implement_fix" || !line.line.startsWith(CHANGE_PREFIX)) {
             broken = true;
-          } else if (changeLines.length <= MAX_CHANGE_LINES) {
+          } else if (changeLines.length < MAX_CHANGE_LINES) {
             changeLines.push(line.line);
           } else {
             broken = true;
