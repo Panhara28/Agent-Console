@@ -64,7 +64,14 @@ export function fixFailure(error: unknown, what: "start" | "approve" | "reject")
       case REVIEW_LIMIT_REACHED: {
         // The API's own wording names the limit that was reached.
         const { body } = error;
-        if (body && typeof body === "object" && "message" in body) return String(body.message);
+        if (
+          body &&
+          typeof body === "object" &&
+          "message" in body &&
+          typeof body.message === "string"
+        ) {
+          return body.message;
+        }
         break;
       }
     }

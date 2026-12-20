@@ -109,10 +109,13 @@ export function FixPanel({ findingId }: Readonly<{ findingId: string }>) {
           </p>
           {plan.files.length > 0 && (
             <>
-              <p className="mt-2 text-xs text-muted-foreground">Files it expects to change</p>
+              <p className="mt-2 text-xs text-muted-foreground">
+                Files it expects to change (a hint: the fix may change others, and the pull request
+                flags them)
+              </p>
               <ul className="font-mono text-xs">
-                {plan.files.map((file) => (
-                  <li key={file}>
+                {plan.files.map((file, index) => (
+                  <li key={`${index}:${file}`}>
                     <UntrustedText text={file} />
                   </li>
                 ))}
@@ -144,7 +147,7 @@ export function FixPanel({ findingId }: Readonly<{ findingId: string }>) {
       )}
       {view.kind === "implemented" && (
         <p role="status">
-          The fix was written and sent to GitHub as a draft pull request.{" "}
+          The fix was written. The pull request, when it opens, is a draft for you to review.{" "}
           <Link className="underline underline-offset-4" href={`/runs/${view.runId}`}>
             See the run
           </Link>
@@ -258,7 +261,9 @@ function Decision({
           {(invalid || decide.isError) && (
             <p role="alert" className="text-sm text-destructive">
               {invalid
-                ? `Give a reason of at least ${FIX_REASON_MIN_LENGTH} characters.`
+                ? choice === "reject"
+                  ? `Give a reason of at least ${FIX_REASON_MIN_LENGTH} characters.`
+                  : "The comment can't hold control or direction characters."
                 : fixFailure(decide.error, choice)}
             </p>
           )}
