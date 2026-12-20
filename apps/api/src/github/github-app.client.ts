@@ -529,7 +529,11 @@ export class GitHubAppClient {
         if (statusOf(err) === 422 && /draft/i.test(messageOf(err))) {
           throw new GitHubError("draft_unsupported", 422);
         }
-        throw err;
+        // The pull request may exist although the answer didn't reach us (a timeout). Look for
+        // the one from our branch before reporting a failure, or it would never be linked.
+        const existing = await this.findPull({ ...where }, found.owner.login, branch);
+        if (!existing) throw err;
+        pull = existing;
       }
       // A pull request that isn't a draft would be open to a merge click. Never accept one.
       if (!pull.draft || pull.head.ref !== branch) {
@@ -541,6 +545,26 @@ export class GitHubAppClient {
       throw toGitHubError(err);
     } finally {
       if (token !== undefined) await this.revokeToken(token);
+    }
+  }
+
+  /** A pull request from this branch, or null (also when it can't be looked up). Read only. */
+  private async findPull(
+    where: { owner: string; repo: string; headers: { authorization: string } },
+    owner: string,
+    branch: string,
+  ): Promise<z.infer<typeof PullSchema> | null> {
+    try {
+      const { data } = await this.request("GET /repos/{owner}/{repo}/pulls", {
+        ...where,
+        head: `${owner}:${branch}`,
+        state: "all",
+        per_page: 5,
+      });
+      const found = z.array(PullSchema).parse(data);
+      return found.find((pull) => pull.head.ref === branch) ?? null;
+    } catch {
+      return null;
     }
   }
 

@@ -35,6 +35,7 @@ import { GitHubAppClient, GitHubError, type SourceToken } from "../github/github
 import { PrismaService } from "../prisma/prisma.service";
 import { fingerprintFindings } from "./fingerprint";
 import { leaseEnd } from "./job-policy";
+import { FixPublisher } from "./fix-publisher";
 import { RunChanges } from "./run-changes.service";
 
 type Tx = Prisma.TransactionClient;
@@ -63,7 +64,8 @@ const ALLOWED_STAGES: Record<RunType, readonly RunStage[]> = {
   security_review: ["security_review"],
   explain_finding: ["security_review"],
   plan_fix: ["plan"],
-  implement_fix: ["code", "pull_request"],
+  // `pull_request` is set by the API alone, when it has opened the pull request.
+  implement_fix: ["code"],
 };
 
 const JOB_SELECT = {
@@ -139,6 +141,7 @@ export class JobsService {
     private readonly audit: AuditService,
     private readonly github: GitHubAppClient,
     private readonly changes: RunChanges,
+    private readonly publisher: FixPublisher,
   ) {}
 
   /** Moves a queued job to running and gives the caller its lease. Only one start can succeed. */
@@ -399,6 +402,16 @@ export class JobsService {
       },
     );
     if (typeof result === "string") throw conflict(result);
+    // A change that was approved is published once its job has succeeded. The publisher checks
+    // everything again, and does nothing for a job that has no change.
+    const last = events.at(-1);
+    if (last?.type === "job_finished" && last.payload.outcome === "succeeded") {
+      const job = await this.prisma.job.findUnique({
+        where: { id: jobId },
+        select: { runId: true, type: true },
+      });
+      if (job?.type === "implement_fix") this.publisher.schedule(job.runId);
+    }
     return result;
   }
 
@@ -593,6 +606,10 @@ export class JobsService {
       } else {
         saved = await this.saveFindings(tx, job, findings);
       }
+    }
+    // What a failed fix built is never published, so its text isn't kept.
+    if (outcome.status === "failed" && job.type === "implement_fix") {
+      await tx.fixChange.updateMany({ where: { runId: job.runId }, data: { content: null } });
     }
     // A plan or a fix that didn't come about gives the finding back.
     if (outcome.status === "failed" && (job.type === "plan_fix" || job.type === "implement_fix")) {
