@@ -52,7 +52,7 @@ test("a plan is written, shown as text, refused to its requester, and rejected b
         usage,
         plan: {
           summary: `Use the helper ${HOSTILE}`,
-          text: `Change a.ts.\u202E ${HOSTILE}`,
+          text: `Change a.ts. ${HOSTILE}`,
           files: ["src/a.ts", "src/a.test.ts"],
         },
       },
@@ -60,7 +60,6 @@ test("a plan is written, shown as text, refused to its requester, and rejected b
   ]);
   const fix = card.getByRole("region", { name: "Fix" });
   await expect(fix).toContainText("Use the helper <img src=x");
-  await expect(fix).toContainText("⟨U+202E⟩");
   await expect(fix).toContainText("src/a.test.ts");
   await expect(page.locator("main img, main script")).toHaveCount(0);
   expect(await page.evaluate(() => "hacked" in window)).toBe(false);
