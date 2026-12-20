@@ -29,6 +29,24 @@ export async function explainRunOf(reviewRunId: string): Promise<string> {
   return run.id;
 }
 
+/** The run of the plan that was asked for about the first finding of a review. */
+export async function planRunOf(reviewRunId: string): Promise<string> {
+  const load = createRequire(resolve(__dirname, "../../api/package.json"));
+  const { PrismaService } = load("./dist/prisma/prisma.service.js");
+  const prisma = new PrismaService(process.env.DATABASE_URL);
+  const finding = await prisma.finding.findFirstOrThrow({
+    where: { runId: reviewRunId },
+    select: { id: true },
+  });
+  const run = await prisma.run.findFirstOrThrow({
+    where: { findingId: finding.id, type: "plan_fix" },
+    orderBy: { id: "desc" },
+    select: { id: true },
+  });
+  await prisma.$disconnect();
+  return run.id;
+}
+
 /** Plays the worker: starts a run's job and reports events, through the API's internal routes. */
 export async function startJob(runId: string, options: { source?: boolean } = {}) {
   const api = await request.newContext({

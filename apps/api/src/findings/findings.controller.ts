@@ -14,6 +14,7 @@ import {
   AllFindingsQuerySchema,
   type Finding,
   type FindingExplanationResponse,
+  type FindingFixResponse,
   FindingIdParamSchema,
   type FindingPage,
   type IgnoreFindingRequest,
@@ -49,6 +50,12 @@ export class FindingsController {
   @Get(":id/explanation")
   explanation(@Param("id", findingId) id: string): Promise<FindingExplanationResponse> {
     return this.findings.explanation(id);
+  }
+
+  @Authenticated()
+  @Get(":id/fix")
+  fix(@Param("id", findingId) id: string): Promise<FindingFixResponse> {
+    return this.findings.fix(id);
   }
 
   @Roles(...APPROVER_ROLES)

@@ -40,7 +40,7 @@ test("an admin ignores a finding with a reason; a viewer can't", async ({ page, 
   const card = page.getByRole("article").filter({ hasText: title });
   await expect(card).toContainText(`e2e-org/${name}`);
   await expect(card).toContainText("a⟨U+202E⟩b");
-  await expect(card.getByRole("button", { name: "Fix it" })).toBeDisabled();
+  await expect(card.getByRole("button", { name: "Fix it" })).toBeEnabled();
   // Hostile text stays text: no element, no link, no script.
   await expect(page.locator("main img, main script, main a[href^='javascript']")).toHaveCount(0);
   expect(await page.evaluate(() => "hacked" in window)).toBe(false);

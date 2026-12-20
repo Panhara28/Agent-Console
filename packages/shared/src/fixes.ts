@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RunStatusSchema } from "./runs";
 import { untrustedText } from "./text";
 
 // Phase 5, the fix flow (docs/plans/phase-5.md): a plan_fix run writes a plan, an approver approves
@@ -239,6 +240,28 @@ export const RejectPlanRequestSchema = z
   })
   .strict();
 export type RejectPlanRequest = z.infer<typeof RejectPlanRequestSchema>;
+
+/**
+ * GET /findings/:id/fix: the latest plan_fix run of a finding, its plan once it has one, and the
+ * run that carries the plan out once it is approved. Every text is untrusted.
+ */
+export const FindingFixResponseSchema = z
+  .object({
+    planRun: z.object({ id: z.string(), status: RunStatusSchema }).strict().nullable(),
+    plan: z
+      .object({
+        status: FixPlanStatusSchema,
+        summary: z.string(),
+        text: z.string(),
+        files: z.array(z.string()),
+        createdAt: z.string(),
+      })
+      .strict()
+      .nullable(),
+    implementRun: z.object({ id: z.string(), status: RunStatusSchema }).strict().nullable(),
+  })
+  .strict();
+export type FindingFixResponse = z.infer<typeof FindingFixResponseSchema>;
 
 /** GET /runs/:id/fix, for a plan_fix or an implement_fix run. Every text is untrusted. */
 export const RunFixResponseSchema = z
