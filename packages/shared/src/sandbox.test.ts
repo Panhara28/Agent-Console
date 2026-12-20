@@ -29,7 +29,7 @@ describe("SandboxInputSchema", () => {
 describe("BrokerJobQuerySchema", () => {
   const query = { maxTurns: "20", maxCostUsd: "1", timeLimitSeconds: "600" };
 
-  it.each(["security_review", "explain_finding"])("accepts %s", (type) => {
+  it.each(["security_review", "explain_finding", "plan_fix"])("accepts %s", (type) => {
     expect(BrokerJobQuerySchema.safeParse({ type, ...query }).success).toBe(true);
   });
 

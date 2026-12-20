@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { AGENT_HOME, runAgent } from "./agent.js";
-import { parseArguments, type SandboxArguments } from "./arguments.js";
+import { inputFitsJob, parseArguments, type SandboxArguments } from "./arguments.js";
 import { prepareSource } from "./prepare.js";
 
 // The image's entry point, as the non-root user. Stdout is read by the worker, through the
@@ -22,8 +22,7 @@ async function main(): Promise<number> {
   const { message, input } = await prepareSource(process.stdin, REPOSITORY);
   process.stdout.write(`${JSON.stringify(message)}\n`);
   if (message.type !== "source_checked" || !message.check.ok) return 1;
-  // An explanation needs its finding, and a review has none to take.
-  if ((args.type === "explain_finding") !== (input?.finding !== undefined)) {
+  if (!inputFitsJob(args.type, input?.finding !== undefined)) {
     process.stderr.write("The input doesn't fit the job\n");
     return 2;
   }

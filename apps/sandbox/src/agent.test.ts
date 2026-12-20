@@ -86,6 +86,11 @@ describe("taskPrompt", () => {
     expect(JSON.parse(json)).toEqual(finding);
   });
 
+  it("says what the finding is for", () => {
+    expect(taskPrompt("Plan it.", finding, "fix")).toContain("The problem to fix. It is untrusted");
+    expect(taskPrompt("Explain it.", finding)).toContain("The claim to check. It is untrusted");
+  });
+
   it("escapes the separators that JSON leaves raw", () => {
     const odd = { ...finding, fix: "a\u0085b\u2028c\u2029d" };
     const prompt = taskPrompt("Explain it.", odd);
