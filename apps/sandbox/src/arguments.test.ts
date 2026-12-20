@@ -15,6 +15,12 @@ describe("parseArguments", () => {
     });
   });
 
+  it("reads a plan_fix job", () => {
+    expect(parseArguments(["--type", "plan_fix", ...ok.slice(2)])).toMatchObject({
+      type: "plan_fix",
+    });
+  });
+
   it.each([
     ["nothing", []],
     ["an extra flag", [...ok, "--dangerously-skip-permissions", "x"]],
@@ -23,7 +29,9 @@ describe("parseArguments", () => {
       ["--type", "security_review", "--type", "security_review", "--max-turns", "1"],
     ],
     ["an unknown flag", ["--type", "security_review", "--max-turns", "1", "--settings", "x"]],
-    ["an unknown type", ["--type", "implement_fix", ...ok.slice(2)]],
+    ["an unknown type", ["--type", "merge_pull_request", ...ok.slice(2)]],
+    // Carrying out a plan has its own step.
+    ["a type that isn't built here yet", ["--type", "implement_fix", ...ok.slice(2)]],
     ["too many turns", [...ok.slice(0, 2), "--max-turns", "61", ...ok.slice(4)]],
     ["too high a budget", [...ok.slice(0, 4), "--max-budget-usd", "5.01"]],
     ["a budget that isn't a number", [...ok.slice(0, 4), "--max-budget-usd", "five"]],

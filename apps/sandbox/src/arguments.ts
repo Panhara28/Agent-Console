@@ -3,7 +3,7 @@ import { z } from "zod";
 /** The broker's arguments to the image. Fixed in shape: anything else stops the sandbox. */
 const ArgumentsSchema = z
   .object({
-    type: z.enum(["security_review", "explain_finding"]),
+    type: z.enum(["security_review", "explain_finding", "plan_fix"]),
     maxTurns: z.coerce.number().int().min(1).max(60),
     maxBudgetUsd: z.coerce.number().positive().max(5),
   })

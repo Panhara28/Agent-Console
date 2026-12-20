@@ -22,8 +22,8 @@ async function main(): Promise<number> {
   const { message, input } = await prepareSource(process.stdin, REPOSITORY);
   process.stdout.write(`${JSON.stringify(message)}\n`);
   if (message.type !== "source_checked" || !message.check.ok) return 1;
-  // An explanation needs its finding, and a review has none to take.
-  if ((args.type === "explain_finding") !== (input?.finding !== undefined)) {
+  // An explanation or a plan needs its finding, and a review has none to take.
+  if ((args.type !== "security_review") !== (input?.finding !== undefined)) {
     process.stderr.write("The input doesn't fit the job\n");
     return 2;
   }

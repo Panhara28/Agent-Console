@@ -25,7 +25,7 @@ export const SandboxInputSchema = z
   .object({
     commitSha: z.string().regex(SHA),
     entries: z.array(SourceEntrySchema).max(50_000),
-    /** The finding to explain: for an explain_finding job, and for no other. Untrusted text. */
+    /** The finding to explain or to plan a fix for: for those jobs, and for no other. Untrusted text. */
     finding: AgentFindingSchema.optional(),
   })
   .strict();
@@ -80,7 +80,7 @@ export function encodeSandboxInput(input: SandboxInput, tarball: Uint8Array): Bu
 
 export const BrokerJobQuerySchema = z
   .object({
-    type: z.enum(["security_review", "explain_finding"]),
+    type: z.enum(["security_review", "explain_finding", "plan_fix"]),
     maxTurns: z.coerce.number().int().positive(),
     maxCostUsd: z.coerce.number().positive(),
     timeLimitSeconds: z.coerce.number().int().positive(),
