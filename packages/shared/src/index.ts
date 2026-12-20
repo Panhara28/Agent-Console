@@ -91,6 +91,7 @@ export {
   type IdempotencyKeyReusedError,
 } from "./idempotency";
 export * from "./findings";
+export * from "./answer";
 export * from "./fixes";
 export * from "./runs";
 export * from "./jobs";

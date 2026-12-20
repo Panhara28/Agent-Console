@@ -1,5 +1,12 @@
 import { z } from "zod";
 import { AgentFindingSchema } from "./findings";
+import {
+  ChangeFileSchema,
+  FixPlanResultSchema,
+  MAX_CHANGE_FILES,
+  MAX_CHANGE_SUMMARY_LENGTH,
+} from "./fixes";
+import { untrustedText } from "./text";
 
 // What crosses the sandbox's boundary: the worker's input, and the first message back.
 
@@ -27,6 +34,8 @@ export const SandboxInputSchema = z
     entries: z.array(SourceEntrySchema).max(50_000),
     /** The finding to explain or to plan a fix for: for those jobs, and for no other. Untrusted text. */
     finding: AgentFindingSchema.optional(),
+    /** The approved plan: for an implement_fix job, and for no other. Untrusted text. */
+    plan: FixPlanResultSchema.optional(),
   })
   .strict();
 export type SandboxInput = z.infer<typeof SandboxInputSchema>;
@@ -80,7 +89,7 @@ export function encodeSandboxInput(input: SandboxInput, tarball: Uint8Array): Bu
 
 export const BrokerJobQuerySchema = z
   .object({
-    type: z.enum(["security_review", "explain_finding", "plan_fix"]),
+    type: z.enum(["security_review", "explain_finding", "plan_fix", "implement_fix"]),
     maxTurns: z.coerce.number().int().positive(),
     maxCostUsd: z.coerce.number().positive(),
     timeLimitSeconds: z.coerce.number().int().positive(),
@@ -101,6 +110,27 @@ const brokerUsage = z
     costUsd: z.number().min(0),
   })
   .strict();
+
+/**
+ * What an implement_fix sandbox writes after the agent's lines: the edits of the agent's answer,
+ * applied by the sandbox's own code to the checked source, one line per file (a line is at most
+ * MAX_SANDBOX_LINE_BYTES). The worker takes these lines only from the sandbox's stdout, after
+ * the agent has ended, and checks the whole change set again.
+ */
+export const SandboxChangeMessageSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("change_file"), file: ChangeFileSchema }).strict(),
+  /** The last line of a change set: its summary, and how many files came before. */
+  z
+    .object({
+      type: z.literal("change_end"),
+      summary: untrustedText(MAX_CHANGE_SUMMARY_LENGTH).min(1),
+      files: z.number().int().min(1).max(MAX_CHANGE_FILES),
+    })
+    .strict(),
+  /** The answer's edits can't become a change set. The reason is the sandbox's own words. */
+  z.object({ type: z.literal("change_refused"), reason: z.string().max(300) }).strict(),
+]);
+export type SandboxChangeMessage = z.infer<typeof SandboxChangeMessageSchema>;
 
 export const BrokerLineSchema = z.discriminatedUnion("t", [
   /** One line the sandbox wrote. Untrusted. */

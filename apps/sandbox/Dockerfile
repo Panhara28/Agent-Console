@@ -29,7 +29,7 @@ ENV NODE_ENV=production \
     DISABLE_ERROR_REPORTING=1
 COPY --from=cli --chown=root:root /cli /opt/claude
 COPY --from=build --chown=root:root /out /app
-COPY --chown=root:root apps/sandbox/kit/system-prompt.md apps/sandbox/kit/security-review.md apps/sandbox/kit/explain-finding.md apps/sandbox/kit/plan-fix.md apps/sandbox/kit/agents.json /opt/kit/
+COPY --chown=root:root apps/sandbox/kit/system-prompt.md apps/sandbox/kit/security-review.md apps/sandbox/kit/explain-finding.md apps/sandbox/kit/plan-fix.md apps/sandbox/kit/implement-fix.md apps/sandbox/kit/agents.json /opt/kit/
 COPY --chown=root:root apps/sandbox/kit/managed-settings.json /etc/claude-code/managed-settings.json
 WORKDIR /work
 USER agent

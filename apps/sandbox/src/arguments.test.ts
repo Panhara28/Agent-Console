@@ -21,6 +21,12 @@ describe("parseArguments", () => {
     });
   });
 
+  it("reads an implement_fix job", () => {
+    expect(parseArguments(["--type", "implement_fix", ...ok.slice(2)])).toMatchObject({
+      type: "implement_fix",
+    });
+  });
+
   it.each([
     ["nothing", []],
     ["an extra flag", [...ok, "--dangerously-skip-permissions", "x"]],
@@ -30,8 +36,6 @@ describe("parseArguments", () => {
     ],
     ["an unknown flag", ["--type", "security_review", "--max-turns", "1", "--settings", "x"]],
     ["an unknown type", ["--type", "merge_pull_request", ...ok.slice(2)]],
-    // Carrying out a plan has its own step.
-    ["a type that isn't built here yet", ["--type", "implement_fix", ...ok.slice(2)]],
     ["too many turns", [...ok.slice(0, 2), "--max-turns", "61", ...ok.slice(4)]],
     ["too high a budget", [...ok.slice(0, 4), "--max-budget-usd", "5.01"]],
     ["a budget that isn't a number", [...ok.slice(0, 4), "--max-budget-usd", "five"]],
@@ -42,13 +46,20 @@ describe("parseArguments", () => {
 
 describe("inputFitsJob", () => {
   it.each([
-    ["security_review", false, true],
-    ["security_review", true, false],
-    ["explain_finding", true, true],
-    ["explain_finding", false, false],
-    ["plan_fix", true, true],
-    ["plan_fix", false, false],
-  ] as const)("%s with a finding %s: %s", (type, hasFinding, fits) => {
-    expect(inputFitsJob(type, hasFinding)).toBe(fits);
+    ["security_review", false, false, true],
+    ["security_review", true, false, false],
+    ["security_review", false, true, false],
+    ["explain_finding", true, false, true],
+    ["explain_finding", false, false, false],
+    ["explain_finding", true, true, false],
+    ["plan_fix", true, false, true],
+    ["plan_fix", false, false, false],
+    ["plan_fix", true, true, false],
+    ["implement_fix", true, true, true],
+    ["implement_fix", true, false, false],
+    ["implement_fix", false, true, false],
+    ["implement_fix", false, false, false],
+  ] as const)("%s with a finding %s and a plan %s: %s", (type, finding, plan, fits) => {
+    expect(inputFitsJob(type, { finding, plan })).toBe(fits);
   });
 });

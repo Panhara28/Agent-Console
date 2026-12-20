@@ -8,6 +8,7 @@ What the agent gets in the sandbox image, and nothing else: a connected reposito
 | `security-review.md`    | The task for a `security_review` job. Its output format is `ReviewResultSchema`        |
 | `explain-finding.md`    | The task for an `explain_finding` job. Its output format is `ExplanationResultSchema`  |
 | `plan-fix.md`           | The task for a `plan_fix` job. Its output format is `FixPlanResultSchema`              |
+| `implement-fix.md`      | The task for an `implement_fix` job. Its output format is `ImplementResultSchema`      |
 | `agents.json`           | `--agents`: our read-only reviewer, adapted from `.claude/agents/security-reviewer.md` |
 | `managed-settings.json` | `/etc/claude-code/managed-settings.json`: a second barrier, whatever the flags say     |
 | `cli/`                  | The pinned CLI, installed with `npm ci` so every package is checked against its hash   |
