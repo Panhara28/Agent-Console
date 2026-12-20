@@ -1,10 +1,12 @@
 import type {
   AgentFinding,
+  FixPlanResult,
   JobLimits,
   JobUsage,
   RunType,
   SourceCheck,
 } from "@agent-console/shared";
+import type { ChangeResult } from "./change-lines.js";
 import type { Source } from "../source/github-source.js";
 
 /**
@@ -13,9 +15,11 @@ import type { Source } from "../source/github-source.js";
  */
 export interface AgentRequest {
   jobId: string;
-  type: Extract<RunType, "security_review" | "explain_finding">;
-  /** The finding to explain: for an explain_finding job, and for no other. Untrusted. */
+  type: RunType;
+  /** The finding to explain or to fix: for those jobs, and for no other. Untrusted. */
   finding?: AgentFinding;
+  /** The approved plan: for an implement_fix job, and for no other. Untrusted. */
+  plan?: FixPlanResult;
   limits: JobLimits;
   source: Source;
   /** The runner must stop the agent and destroy its sandbox when this aborts. */
@@ -31,7 +35,8 @@ export type AgentEvent =
   | { type: "usage"; usage: JobUsage };
 
 export type AgentResult =
-  | { outcome: "completed"; text: string; usage: JobUsage }
+  /** `change` only for an implement_fix job: what the sandbox made of the answer's edits. */
+  | { outcome: "completed"; text: string; usage: JobUsage; change?: ChangeResult }
   | { outcome: "turn_limit" | "cost_limit"; usage: JobUsage }
   | { outcome: "failed"; detail: string; usage: JobUsage }
   /** The agent never started. */

@@ -35,6 +35,17 @@ describe("ApiClient", () => {
     });
   });
 
+  it("sends a change set to its own route, with the lease, and reads the count", async () => {
+    const { api, calls } = client(answers(200, { files: 1 }));
+    const changeSet = {
+      summary: "s",
+      files: [{ path: "a.ts", action: "modify" as const, mode: "100644" as const, content: "x" }],
+    };
+    await expect(api.changeSet(JOB, LEASE, changeSet)).resolves.toEqual({ files: 1 });
+    expect(calls[0]?.url).toBe(`http://api:4000/internal/jobs/${JOB}/change-set`);
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({ leaseId: LEASE, changeSet });
+  });
+
   it("names a conflict", async () => {
     const { api } = client(answers(409, { code: "job_lease_lost", message: "x" }));
     await expect(send(api)).rejects.toEqual(new ApiConflictError("job_lease_lost"));
