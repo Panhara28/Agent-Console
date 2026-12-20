@@ -1,6 +1,8 @@
 import {
   type FindingExplanationResponse,
   FindingExplanationResponseSchema,
+  type FindingFixResponse,
+  FindingFixResponseSchema,
 } from "@agent-console/shared";
 import {
   ConflictException,
@@ -54,6 +56,47 @@ export class FindingsService {
         createdAt: explanation.createdAt.toISOString(),
       },
       run,
+    });
+  }
+
+  /** The latest plan_fix run of a finding, its plan, and the run that carries the plan out. */
+  async fix(findingId: string): Promise<FindingFixResponse> {
+    await this.get(findingId);
+    const run = await this.prisma.run.findFirst({
+      where: { findingId, type: "plan_fix" },
+      orderBy: { id: "desc" },
+      select: {
+        id: true,
+        status: true,
+        fixPlan: {
+          select: {
+            status: true,
+            summary: true,
+            text: true,
+            files: true,
+            createdAt: true,
+            implementRunId: true,
+          },
+        },
+      },
+    });
+    const fixPlan = run?.fixPlan ?? null;
+    const implementRun = fixPlan?.implementRunId
+      ? await this.prisma.run.findUnique({
+          where: { id: fixPlan.implementRunId },
+          select: { id: true, status: true },
+        })
+      : null;
+    return FindingFixResponseSchema.parse({
+      planRun: run ? { id: run.id, status: run.status } : null,
+      plan: fixPlan && {
+        status: fixPlan.status,
+        summary: fixPlan.summary,
+        text: fixPlan.text,
+        files: fixPlan.files,
+        createdAt: fixPlan.createdAt.toISOString(),
+      },
+      implementRun,
     });
   }
 

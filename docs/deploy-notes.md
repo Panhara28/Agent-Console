@@ -167,6 +167,8 @@ UPDATE `Job` SET `type` = 'security_review' WHERE `type` = 'explain_finding';
 
 **Fix flow, part 9 (5b-2).** The worker now runs `plan_fix` and `implement_fix` jobs (until now it failed them at once, at no cost). Deploy the API (5a), the sandbox image and broker (5b-1) first, and the worker last, or a job would reach a worker that can't run it. An `implement_fix` job sends its change set to the API (`POST /internal/jobs/:id/change-set`, up to 2 MB) before it is reported as done; the reverse proxy must allow that size on that route only. No new setting.
 
+**Fix flow, part 10 (5c-1).** The API gains one read-only route, `GET /findings/:id/fix` (any signed-in user), and the web app gains the Fix it panel: a plan, and Approve and Reject for approvers. Deploy the API before the web app. No setting, no migration. Fix it stays harmless without a worker that can run the jobs: the plan stays queued until one does (or fails, if the worker is the old one: deploy the worker, part 9, first).
+
 **Configuration.** Leave `WORKER_API_TOKEN` empty until the sandbox is approved (PR 3e): empty turns agent jobs off. Later, generate it with `openssl rand -hex 32` and give it only to `api` and `worker`. The API accepts one value at a time, so a change interrupts running jobs: wait until none is running.
 
 The worker also needs `WORKER_API_URL`, the API's origin on the private network (`http://api:4000` in Compose), `REDIS_URL` with its own restricted Redis user, and `NODE_ENV=production`. Give it nothing else: with jobs on, it refuses to start if its environment has a database, GitHub App, webhook or Anthropic secret. Today every service shares one environment file, so split it first (see `docs/follow-ups.md`).

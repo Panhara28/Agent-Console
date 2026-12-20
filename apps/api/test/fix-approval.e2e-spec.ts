@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { INestApplication } from "@nestjs/common";
 import {
+  FindingFixResponseSchema,
   IDEMPOTENCY_KEY_HEADER,
   PLAN_NOT_AWAITING,
   type Role,
@@ -51,17 +52,23 @@ describe.each([
     body: object = what === "reject" ? { reason: "The change is too wide for this finding" } : {},
   ) => postJson(app, `/runs/${runId}/fix/${what}`, body, cookie);
 
-  /** A plan that a user of this role asked for, and that the worker answered. */
-  async function planned(role: Role = "operator") {
+  /** A finding of a review that read the commit its repository had then. */
+  async function reviewedFindingId() {
     const review = await startedJob(app, github);
     await asWorker(app, `/internal/jobs/${review.jobId}/source-token`, {
       leaseId: review.leaseId,
     }).expect(200);
     await report(review, [finding(1), succeeded(2)]).expect(200);
-    const { id: findingId } = await prisma.finding.findFirstOrThrow({
+    const { id } = await prisma.finding.findFirstOrThrow({
       where: { runId: review.run.id },
       select: { id: true },
     });
+    return id;
+  }
+
+  /** A plan that a user of this role asked for, and that the worker answered. */
+  async function planned(role: Role = "operator") {
+    const findingId = await reviewedFindingId();
     const requester = await signedIn(role);
     const run = RunSchema.parse(
       (
@@ -82,6 +89,41 @@ describe.each([
     ]).expect(200);
     return { findingId, planRunId: run.id, requester };
   }
+
+  it("tells a finding's page about its latest plan and the run that carries it out", async () => {
+    const empty = await reviewedFindingId();
+    const viewer = await signedIn("viewer");
+    const read = async (id: string) =>
+      FindingFixResponseSchema.parse(
+        (
+          await request(app.getHttpServer())
+            .get(`/findings/${id}/fix`)
+            .set("Cookie", viewer.cookie)
+            .expect(200)
+        ).body,
+      );
+    expect(await read(empty)).toEqual({ planRun: null, plan: null, implementRun: null });
+
+    const { findingId, planRunId } = await planned();
+    expect(await read(findingId)).toMatchObject({
+      planRun: { id: planRunId, status: "succeeded" },
+      plan: { status: "awaiting_approval" },
+      implementRun: null,
+    });
+    const approver = await signedIn("approver");
+    const approved = RunFixResponseSchema.parse(
+      (await decide(planRunId, "approve", approver.cookie).expect(200)).body,
+    );
+    expect(await read(findingId)).toMatchObject({
+      plan: { status: "approved" },
+      implementRun: { id: approved.implementRunId, status: "queued" },
+    });
+    await request(app.getHttpServer())
+      .get(`/findings/${randomUUID()}/fix`)
+      .set("Cookie", viewer.cookie)
+      .expect(404);
+    await request(app.getHttpServer()).get(`/findings/${findingId}/fix`).expect(401);
+  });
 
   it("approves a plan, queues its fix and records who decided", async () => {
     const { findingId, planRunId } = await planned();
