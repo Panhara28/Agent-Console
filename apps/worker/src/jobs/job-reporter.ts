@@ -1,6 +1,7 @@
 import {
   type AgentFinding,
   type ExplanationResult,
+  type FixPlanResult,
   type JobEvent,
   MAX_FINDINGS_PER_JOB,
   MAX_JOB_EVENTS,
@@ -191,4 +192,16 @@ export function explanationFitsInRequest(explanation: ExplanationResult): boolea
 /** False only for a finding full of control characters: the API's size limit would refuse it. */
 export function fitsInRequest(finding: AgentFinding): boolean {
   return eventBytes({ seq: MAX_JOB_EVENTS, type: "finding", payload: finding }) <= MAX_EVENTS_BYTES;
+}
+
+/** False only for a plan full of control characters: the API's size limit would refuse it. */
+export function planFitsInRequest(plan: FixPlanResult): boolean {
+  const usage = { turns: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, costFinal: true };
+  return (
+    eventBytes({
+      seq: MAX_JOB_EVENTS,
+      type: "job_finished",
+      payload: { outcome: "succeeded", usage, plan },
+    }) <= MAX_EVENTS_BYTES
+  );
 }

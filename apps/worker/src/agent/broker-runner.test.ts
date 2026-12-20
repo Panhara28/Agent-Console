@@ -60,7 +60,7 @@ const explained = {
 
 async function run(
   client: BrokerClient,
-  request: Partial<Pick<AgentRequest, "type" | "finding">> = {},
+  request: Partial<Pick<AgentRequest, "type" | "finding" | "plan">> = {},
 ) {
   const events: AgentEvent[] = [];
   const stream = new BrokerRunner(client).run({
@@ -192,4 +192,150 @@ describe("BrokerRunner", () => {
     expect(await new BrokerRunner(fakeBroker([], true).client).ready()).toBe(true);
     expect(await new BrokerRunner(fakeBroker([], false).client).ready()).toBe(false);
   });
+});
+
+describe("BrokerRunner, an implement_fix job", () => {
+  const plan = { summary: "s", text: "t", files: ["a.ts"] };
+  const request = { type: "implement_fix" as const, finding: explained, plan };
+  const file = (path = "a.ts") =>
+    out(
+      JSON.stringify({
+        type: "change_file",
+        file: { path, action: "modify", mode: "100644", content: "x" },
+      }),
+    );
+  const changeEnd = (files = 1) => out(JSON.stringify({ type: "change_end", summary: "s", files }));
+  const refused = out(JSON.stringify({ type: "change_refused", reason: "no" }));
+  const success = () => recording("review-success");
+
+  it("sends the plan with the finding in the sandbox's input", async () => {
+    const { client, calls } = fakeBroker([
+      out(checked),
+      ...(await success()),
+      file(),
+      changeEnd(),
+      end(),
+    ]);
+    await run(client, request);
+    const input = calls[0]?.input as Buffer;
+    const list = JSON.parse(input.subarray(4, 4 + input.readUInt32BE(0)).toString("utf8"));
+    expect(calls[0]?.query.type).toBe("implement_fix");
+    expect(list).toMatchObject({ finding: explained, plan });
+  });
+
+  it("returns the change set that follows the CLI's last line, and logs nothing of it", async () => {
+    const { client } = fakeBroker([
+      out(checked),
+      ...(await success()),
+      file("a.ts"),
+      file("b.ts"),
+      changeEnd(2),
+      end(),
+    ]);
+    const { events, result } = await run(client, request);
+    expect(result).toMatchObject({
+      outcome: "completed",
+      change: {
+        ok: true,
+        changeSet: { summary: "s", files: [{ path: "a.ts" }, { path: "b.ts" }] },
+      },
+    });
+    expect(JSON.stringify(events)).not.toContain("change_file");
+  });
+
+  it("returns the sandbox's refusal", async () => {
+    const { client } = fakeBroker([out(checked), ...(await success()), refused, end()]);
+    expect((await run(client, request)).result).toMatchObject({
+      outcome: "completed",
+      change: { ok: false, reason: "no" },
+    });
+  });
+
+  it.each([
+    [
+      "a change line before the CLI's result",
+      async () => [file(), ...(await success()), changeEnd()],
+    ],
+    ["no change lines", async () => await success()],
+    [
+      "a line of the CLI after the change lines",
+      async () => [...(await success()), file(), out('{"type":"assistant"}'), changeEnd()],
+    ],
+    ["an end that counts wrong", async () => [...(await success()), file(), changeEnd(2)]],
+    [
+      "too many lines",
+      async () => [
+        ...(await success()),
+        ...Array.from({ length: 30 }, (_, i) => file(`f${i}.ts`)),
+        changeEnd(30),
+      ],
+    ],
+  ])("fails on %s", async (_, lines) => {
+    const { client } = fakeBroker([out(checked), ...(await lines()), end()]);
+    const { result } = await run(client, request);
+    expect(result).toMatchObject({ outcome: "failed" });
+    expect(result).not.toHaveProperty("change");
+  });
+
+  it.each([
+    ["an exit with an error", end({ exitCode: 1 })],
+    ["the time limit", end({ reason: "time_limit", exitCode: null })],
+  ])("doesn't take a change set after %s", async (_, last) => {
+    const { client } = fakeBroker([out(checked), ...(await success()), file(), changeEnd(), last]);
+    expect((await run(client, request)).result).toMatchObject({ outcome: "failed" });
+  });
+
+  it("takes 21 change lines (20 files and the end) and fails on more", async () => {
+    const files = (n: number) => Array.from({ length: n }, (_, i) => file(`f${i}.ts`));
+    const twenty = fakeBroker([
+      out(checked),
+      ...(await success()),
+      ...files(20),
+      changeEnd(20),
+      end(),
+    ]);
+    expect((await run(twenty.client, request)).result).toMatchObject({ outcome: "completed" });
+    const more = fakeBroker([
+      out(checked),
+      ...(await success()),
+      ...files(21),
+      changeEnd(21),
+      end(),
+    ]);
+    expect((await run(more.client, request)).result).toMatchObject({ outcome: "failed" });
+  });
+
+  it("fails a complete, valid set whose lines came before the CLI's result", async () => {
+    const { client } = fakeBroker([out(checked), file(), changeEnd(), ...(await success()), end()]);
+    expect((await run(client, request)).result).toMatchObject({ outcome: "failed" });
+  });
+
+  it("doesn't take a change set when the broker says failed, even with exit code 0", async () => {
+    const { client } = fakeBroker([
+      out(checked),
+      ...(await success()),
+      file(),
+      changeEnd(),
+      end({ reason: "failed", exitCode: 0 }),
+    ]);
+    expect((await run(client, request)).result).toMatchObject({ outcome: "failed" });
+  });
+
+  it.each(["security_review", "explain_finding", "plan_fix"] as const)(
+    "fails a %s job whose sandbox writes a change line",
+    async (type) => {
+      const { client } = fakeBroker([
+        out(checked),
+        ...(await success()),
+        file(),
+        changeEnd(),
+        end(),
+      ]);
+      const { result } = await run(client, {
+        type,
+        ...(type === "security_review" ? {} : { finding: explained }),
+      });
+      expect(result).toMatchObject({ outcome: "failed" });
+    },
+  );
 });

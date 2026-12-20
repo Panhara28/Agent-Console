@@ -1,4 +1,6 @@
 import {
+  type ChangeSet,
+  ChangeSetResponseSchema,
   type JobConflictCode,
   JobConflictCodeSchema,
   type JobEventsRequest,
@@ -15,6 +17,8 @@ import { deadline, type Fetch, readBody } from "../http.js";
 export const API_TIMEOUT_MS = 10_000;
 /** The API calls GitHub several times, each with its own limit, before it answers. */
 export const SOURCE_TOKEN_TIMEOUT_MS = 45_000;
+/** The body is up to 2 MB. */
+export const CHANGE_SET_TIMEOUT_MS = 30_000;
 const MAX_RESPONSE_BYTES = 64 * 1024;
 
 /** The API said no for a reason it names. */
@@ -75,9 +79,20 @@ export class ApiClient {
     return this.post(jobId, "events", request, JobEventsResponseSchema);
   }
 
+  /** Safe to repeat: the API answers an identical change set again with 200. */
+  changeSet(jobId: string, leaseId: string, changeSet: ChangeSet): Promise<{ files: number }> {
+    return this.post(
+      jobId,
+      "change-set",
+      { leaseId, changeSet },
+      ChangeSetResponseSchema,
+      CHANGE_SET_TIMEOUT_MS,
+    );
+  }
+
   private async post<T>(
     jobId: string,
-    action: "start" | "source-token" | "events",
+    action: "start" | "source-token" | "events" | "change-set",
     body: object,
     schema: z.ZodType<T>,
     timeoutMs = this.options.timeoutMs ?? API_TIMEOUT_MS,

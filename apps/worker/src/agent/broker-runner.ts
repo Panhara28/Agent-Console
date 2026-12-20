@@ -1,6 +1,7 @@
 import {
   type BrokerLine,
   encodeSandboxInput,
+  MAX_CHANGE_FILES,
   type JobUsage,
   SandboxSourceMessageSchema,
 } from "@agent-console/shared";
@@ -11,6 +12,7 @@ import {
   type AgentRunner,
   NO_USAGE,
 } from "./agent-runner.js";
+import { assembleChange } from "./change-lines.js";
 import { BrokerError, type BrokerClient } from "./broker-client.js";
 import { readClaudeStream } from "./claude-stream.js";
 
@@ -26,12 +28,13 @@ export class BrokerRunner implements AgentRunner {
   }
 
   async *run(request: AgentRequest): AsyncGenerator<AgentEvent, AgentResult, void> {
-    const { jobId, type, finding, limits, source, signal } = request;
+    const { jobId, type, finding, plan, limits, source, signal } = request;
     const input = encodeSandboxInput(
       {
         commitSha: source.commitSha,
         entries: [...source.entries],
         ...(finding === undefined ? {} : { finding }),
+        ...(plan === undefined ? {} : { plan }),
       },
       source.tarball,
     );
@@ -75,12 +78,29 @@ export class BrokerRunner implements AgentRunner {
     }
     yield { type: "source_checked", check: message.check };
 
+    // The sandbox's own lines come after the CLI's last one (apps/sandbox implement.ts). They are
+    // taken only for an implement_fix job, only after the CLI's `result` line, and from the first
+    // of them on every line is theirs: one that isn't, or one early, is a broken sandbox.
+    const changeLines: string[] = [];
+    let seenResult = false;
+    let broken = false;
     async function* agentOutput(): AsyncGenerator<Uint8Array> {
       const encoder = new TextEncoder();
       for await (const line of broker) {
-        if (line.t === "out") yield encoder.encode(`${line.line}\n`);
-        else if (line.t === "usage") gateway = line.usage;
-        else end = line;
+        if (line.t === "usage") gateway = line.usage;
+        else if (line.t === "end") end = line;
+        else if (changeLines.length > 0 || line.line.startsWith(CHANGE_PREFIX)) {
+          if (!seenResult || type !== "implement_fix" || !line.line.startsWith(CHANGE_PREFIX)) {
+            broken = true;
+          } else if (changeLines.length < MAX_CHANGE_LINES) {
+            changeLines.push(line.line);
+          } else {
+            broken = true;
+          }
+        } else {
+          if (line.line.startsWith(RESULT_PREFIX)) seenResult = true;
+          yield encoder.encode(`${line.line}\n`);
+        }
       }
     }
     const stream = readClaudeStream(agentOutput());
@@ -107,6 +127,9 @@ export class BrokerRunner implements AgentRunner {
     if (end.reason === "time_limit") {
       return { outcome: "failed", detail: "The sandbox reached its time limit", usage };
     }
+    if (broken) {
+      return { outcome: "failed", detail: "The sandbox's output broke its format", usage };
+    }
     if (result.outcome === "completed" && end.exitCode !== 0) {
       // The CLI reports an API error as a successful result with exit code 1.
       return {
@@ -115,9 +138,24 @@ export class BrokerRunner implements AgentRunner {
         usage,
       };
     }
+    if (result.outcome === "completed" && type === "implement_fix") {
+      // Only a clean exit, so a sandbox that was cut short can't have its half-written lines taken.
+      const change =
+        end.reason === "exited" && end.exitCode === 0 ? assembleChange(changeLines) : null;
+      if (change === null) {
+        return { outcome: "failed", detail: "The sandbox gave no valid change", usage };
+      }
+      return { ...result, usage, change };
+    }
     return { ...result, usage };
   }
 }
+
+/** How the sandbox's lines begin: it writes them from objects whose first key is `type`. */
+const CHANGE_PREFIX = '{"type":"change_';
+const RESULT_PREFIX = '{"type":"result"';
+/** One for each file and the end line: more can't be a change set. */
+const MAX_CHANGE_LINES = MAX_CHANGE_FILES + 1;
 
 function parseMessage(line: string) {
   try {

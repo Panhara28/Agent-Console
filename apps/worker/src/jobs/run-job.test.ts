@@ -9,7 +9,12 @@ import {
   NO_USAGE,
 } from "../agent/agent-runner.js";
 import { type Source, SourceError } from "../source/github-source.js";
-import { type ApiClient, ApiConflictError, ApiUnavailableError } from "./api-client.js";
+import {
+  type ApiClient,
+  ApiConflictError,
+  ApiRefusedError,
+  ApiUnavailableError,
+} from "./api-client.js";
 import { runJob } from "./run-job.js";
 
 const JOB = "019b2c1e-0000-7000-8000-000000000001";
@@ -93,6 +98,7 @@ function setup({ run = returns({ outcome: "completed", text: "", usage }), ...ov
       shutdown: shutdown.signal,
       stopGraceMs: over.stopGraceMs ?? 1_000,
       reporterTimes: { flushMs: 1, heartbeatMs: 10, retryMs: 1 },
+      retryMs: 1,
     });
   return {
     done,
@@ -187,6 +193,258 @@ describe("runJob", () => {
         reason: "agent_error",
         usage: { costUsd: 0, costFinal: true },
       });
+    });
+  });
+
+  describe("planning and implementing a fix", () => {
+    const plan = { summary: "Escape it.", text: "Use the helper.", files: ["a.ts"] };
+    const jobOf = (type: "plan_fix" | "implement_fix", over: object = {}) => ({
+      jobId: JOB,
+      runId: JOB,
+      type,
+      leaseId: LEASE,
+      leaseExpiresAt: "",
+      limits: { maxTurns: 3, maxCostUsd: 1, timeLimitSeconds: 60 },
+      finding,
+      ...(type === "implement_fix" ? { plan } : {}),
+      ...over,
+    });
+    const changeSet = {
+      summary: "Escaped.",
+      files: [{ path: "a.ts", action: "modify" as const, mode: "100644" as const, content: "x" }],
+    };
+    const implemented = (change: unknown): Run =>
+      returns({ outcome: "completed", text: "done", usage, change } as AgentResult);
+    const stages = (events: JobEvent[]) =>
+      events.flatMap((event) => (event.type === "stage_changed" ? [event.payload.stage] : []));
+
+    it("reports a plan, in the plan stage, and gives the agent the finding", async () => {
+      const job = setup({
+        api: { start: async () => jobOf("plan_fix") },
+        run: returns({ outcome: "completed", text: answer(plan), usage }),
+      });
+      await job.done();
+      expect(job.requests[0]).toMatchObject({ type: "plan_fix", finding });
+      expect(job.requests[0]?.plan).toBeUndefined();
+      expect(stages(job.events)).toEqual(["plan"]);
+      expect(job.end()).toMatchObject({ outcome: "succeeded", plan });
+    });
+
+    it.each([
+      ["a review's answer", answer({ findings: [] })],
+      ["a plan that names a protected path", answer({ ...plan, files: [".github/ci.yml"] })],
+      ["no answer", "I'd change a.ts."],
+    ])("fails a plan job with %s", async (_, text) => {
+      const job = setup({
+        api: { start: async () => jobOf("plan_fix") },
+        run: returns({ outcome: "completed", text, usage }),
+      });
+      await job.done();
+      expect(job.end()).toMatchObject({ outcome: "failed", reason: "invalid_output" });
+    });
+
+    it("gives an implementation the finding and the plan, then sends the change set before it reports", async () => {
+      const order: string[] = [];
+      const job = setup({
+        api: {
+          start: async () => jobOf("implement_fix"),
+          changeSet: async (jobId: string, leaseId: string, set: unknown) => {
+            order.push(`change-set ${jobId === JOB} ${leaseId === LEASE} ${set === changeSet}`);
+            return { files: 1 };
+          },
+          sendEvents: async (_id: string, request: { events: JobEvent[] }) => {
+            for (const event of request.events) {
+              if (event.type === "job_finished") order.push("finished");
+            }
+            return { lastSeq: 99, leaseExpiresAt: null };
+          },
+        },
+        run: implemented({ ok: true, changeSet }),
+      });
+      await job.done();
+      expect(job.requests[0]).toMatchObject({ type: "implement_fix", finding, plan });
+      expect(order).toEqual(["change-set true true true", "finished"]);
+    });
+
+    it("reports the implementation in the code stage, with no plan or explanation", async () => {
+      const job = setup({
+        api: { start: async () => jobOf("implement_fix"), changeSet: async () => ({ files: 1 }) },
+        run: implemented({ ok: true, changeSet }),
+      });
+      await job.done();
+      expect(stages(job.events)).toEqual(["code"]);
+      expect(job.end()).toEqual({ outcome: "succeeded", usage: expect.anything() });
+    });
+
+    it.each([
+      ["the sandbox refused the edits", { ok: false, reason: "Edit 1: nope" }, /Edit 1: nope/],
+      ["the sandbox gave no change", undefined, /gave no change/],
+    ])("fails an implementation when %s", async (_, change, detail) => {
+      let sent = false;
+      const job = setup({
+        api: {
+          start: async () => jobOf("implement_fix"),
+          changeSet: async () => {
+            sent = true;
+            return { files: 1 };
+          },
+        },
+        run: implemented(change),
+      });
+      await job.done();
+      expect(sent).toBe(false);
+      expect(job.end()).toMatchObject({ outcome: "failed", reason: "invalid_output" });
+      expect(job.logs().join("\n")).toMatch(detail);
+    });
+
+    it.each(["plan_fix", "implement_fix"] as const)(
+      "refuses a %s job that comes without what it needs",
+      async (type) => {
+        const job = setup({
+          api: {
+            start: async () =>
+              jobOf(type, type === "plan_fix" ? { finding: undefined } : { plan: undefined }),
+          },
+        });
+        await job.done();
+        expect(job.requests).toHaveLength(0);
+        expect(job.end()).toMatchObject({ outcome: "failed", reason: "agent_error" });
+      },
+    );
+
+    it("refuses a plan job that also carries a plan", async () => {
+      const job = setup({ api: { start: async () => jobOf("plan_fix", { plan }) } });
+      await job.done();
+      expect(job.requests).toHaveLength(0);
+    });
+
+    it("sends the change set again when the API didn't answer, and fails when it keeps not answering", async () => {
+      let tries = 0;
+      const flaky = setup({
+        api: {
+          start: async () => jobOf("implement_fix"),
+          changeSet: async () => {
+            tries += 1;
+            if (tries < 3) throw new ApiUnavailableError(503);
+            return { files: 1 };
+          },
+        },
+        run: implemented({ ok: true, changeSet }),
+      });
+      await flaky.done();
+      expect(tries).toBe(3);
+      expect(flaky.end()).toMatchObject({ outcome: "succeeded" });
+
+      tries = 0;
+      const down = setup({
+        api: {
+          start: async () => jobOf("implement_fix"),
+          changeSet: async () => {
+            tries += 1;
+            throw new ApiUnavailableError(503);
+          },
+        },
+        run: implemented({ ok: true, changeSet }),
+      });
+      await down.done();
+      expect(tries).toBe(3);
+      expect(down.end()).toMatchObject({ outcome: "failed", reason: "agent_error" });
+    });
+
+    it.each(["not_approved", "change_set_already_received"] as const)(
+      "fails the job once, without trying again, when the API says %s",
+      async (code) => {
+        let tries = 0;
+        const job = setup({
+          api: {
+            start: async () => jobOf("implement_fix"),
+            changeSet: async () => {
+              tries += 1;
+              throw new ApiConflictError(code);
+            },
+          },
+          run: implemented({ ok: true, changeSet }),
+        });
+        await job.done();
+        expect(tries).toBe(1);
+        expect(job.end()).toMatchObject({ outcome: "failed", reason: "agent_error" });
+      },
+    );
+
+    it("fails a change set that is too large to send without sending it", async () => {
+      let sent = false;
+      const big = {
+        summary: "s",
+        files: Array.from({ length: 5 }, (_, i) => ({
+          path: `f${i}.ts`,
+          action: "create" as const,
+          mode: "100644" as const,
+          content: "\u0001".repeat(200 * 1024),
+        })),
+      };
+      const job = setup({
+        api: {
+          start: async () => jobOf("implement_fix"),
+          changeSet: async () => {
+            sent = true;
+            return { files: 5 };
+          },
+        },
+        run: implemented({ ok: true, changeSet: big }),
+      });
+      await job.done();
+      expect(sent).toBe(false);
+      expect(job.end()).toMatchObject({ outcome: "failed", reason: "agent_error" });
+    });
+
+    it("fails without trying again when the API refuses the change set", async () => {
+      let tries = 0;
+      const job = setup({
+        api: {
+          start: async () => jobOf("implement_fix"),
+          changeSet: async () => {
+            tries += 1;
+            throw new ApiRefusedError(413);
+          },
+        },
+        run: implemented({ ok: true, changeSet }),
+      });
+      await job.done();
+      expect(tries).toBe(1);
+      expect(job.end()).toMatchObject({ outcome: "failed", reason: "agent_error" });
+    });
+
+    it("reports the time limit, not a success, when it passes while the change set is sent", async () => {
+      const job = setup({
+        limits: { timeLimitSeconds: 0.05 },
+        api: {
+          start: async () =>
+            jobOf("implement_fix", {
+              limits: { maxTurns: 3, maxCostUsd: 1, timeLimitSeconds: 0.05 },
+            }),
+          changeSet: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            return { files: 1 };
+          },
+        },
+        run: implemented({ ok: true, changeSet }),
+      });
+      await job.done();
+      expect(job.end()).toMatchObject({ outcome: "failed", reason: "time_limit" });
+    });
+
+    it("reports nothing when the lease is lost while the change set is sent", async () => {
+      const job = setup({
+        api: {
+          start: async () => jobOf("implement_fix"),
+          changeSet: async () => {
+            throw new ApiConflictError("job_lease_lost");
+          },
+        },
+        run: implemented({ ok: true, changeSet }),
+      });
+      await job.done();
+      expect(job.end()).toBeUndefined();
     });
   });
 

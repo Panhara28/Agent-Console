@@ -1,6 +1,9 @@
 import {
   type AgentFinding,
+  type ChangeSet,
   type ExplanationResult,
+  type FixPlanResult,
+  type RunType,
   type JobUsage,
   MAX_RAW_RESULT_BYTES,
   type StartJobResponse,
@@ -14,7 +17,11 @@ import {
   type AgentRunner,
   NO_USAGE,
 } from "../agent/agent-runner.js";
-import { parseExplanationResult, parseReviewResult } from "../agent/review-result.js";
+import {
+  parseExplanationResult,
+  parsePlanResult,
+  parseReviewResult,
+} from "../agent/review-result.js";
 import type { Log } from "../log.js";
 import { type GitHubSource, type Source, SourceError } from "../source/github-source.js";
 import { cutToJsonBytes } from "../text.js";
@@ -23,6 +30,7 @@ import {
   explanationFitsInRequest,
   fitsInRequest,
   JobReporter,
+  planFitsInRequest,
   type ReporterTimes,
 } from "./job-reporter.js";
 
@@ -43,12 +51,22 @@ export interface JobDependencies {
   /** Aborts when the worker shuts down. */
   shutdown: AbortSignal;
   stopGraceMs?: number;
+  /** Between two tries to give the API a change set. */
+  retryMs?: number;
   reporterTimes?: Partial<ReporterTimes>;
 }
 
 type StopReason = "time_limit" | "turn_limit" | "lost" | "shutdown";
 type Outcome =
-  | { ok: true; findings: AgentFinding[]; explanation?: ExplanationResult; usage: JobUsage }
+  | {
+      ok: true;
+      findings: AgentFinding[];
+      explanation?: ExplanationResult;
+      plan?: FixPlanResult;
+      /** An implement_fix job's change set: sent to the API before the job is reported. */
+      changeSet?: ChangeSet;
+      usage: JobUsage;
+    }
   | { ok: false; reason: WorkerFailureReason; detail: string; usage: JobUsage; rawResult?: string };
 
 /** The job was told to stop, so its result no longer matters. */
@@ -112,8 +130,9 @@ class JobRun {
     const timer = setTimeout(() => this.stop("time_limit"), timeLeft);
     let outcome: Outcome | null;
     try {
-      this.reporter.stage("security_review");
+      this.reporter.stage(STAGES[this.job.type]);
       outcome = await this.run();
+      if (outcome.ok && outcome.changeSet) outcome = await this.sendChangeSet(outcome);
       if (this.stopReason === "lost") outcome = null;
     } catch (err) {
       outcome = this.stopReason === "lost" ? null : this.failure(err);
@@ -135,6 +154,7 @@ class JobRun {
             outcome: "succeeded",
             usage: outcome.usage,
             ...(outcome.explanation === undefined ? {} : { explanation: outcome.explanation }),
+            ...(outcome.plan === undefined ? {} : { plan: outcome.plan }),
           }
         : {
             outcome: "failed",
@@ -154,9 +174,16 @@ class JobRun {
 
   /** Running one kind of job as another would answer the wrong question and cost money. */
   private run(): Promise<Outcome> {
-    const { type, finding } = this.job;
-    if (type === "security_review" && finding === undefined) return this.review();
-    if (type === "explain_finding" && finding !== undefined) return this.review(finding);
+    const { type, finding, plan } = this.job;
+    if (type === "security_review" && finding === undefined && plan === undefined) {
+      return this.review();
+    }
+    if ((type === "explain_finding" || type === "plan_fix") && finding && plan === undefined) {
+      return this.review(finding);
+    }
+    if (type === "implement_fix" && finding !== undefined && plan !== undefined) {
+      return this.review(finding, plan);
+    }
     return Promise.resolve({
       ok: false,
       reason: "agent_error",
@@ -165,14 +192,15 @@ class JobRun {
     });
   }
 
-  /** A security review, or with a finding the explanation of that finding. */
-  private async review(explain?: AgentFinding): Promise<Outcome> {
+  /** A security review, or with a finding the explanation, the plan or the implementation of it. */
+  private async review(finding?: AgentFinding, plan?: FixPlanResult): Promise<Outcome> {
+    const { type } = this.job;
     const source = await this.getSource();
     this.reporter.log(
       "worker",
       `Downloaded commit ${source.commitSha}: ${source.entries.length} files, ${source.tarball.length} bytes compressed.`,
     );
-    const result = await this.runAgent(source, explain);
+    const result = await this.runAgent(source, finding, plan);
     if (result.outcome === "source_rejected") {
       throw new SourceError(describeRejection(result.check));
     }
@@ -188,10 +216,31 @@ class JobRun {
         if (!this.sourceChecked) throw new Error("the source wasn't checked");
         const limit = this.limitPassed(usage);
         if (limit) return { ok: false, reason: limit, detail: LIMIT_DETAILS[limit], usage };
-        if (explain !== undefined) {
+        const rawResult = () => cutToJsonBytes(result.text, MAX_RAW_RESULT_BYTES);
+        if (type === "implement_fix") {
+          // The answer's edits were applied by the sandbox: what counts is what it made of them.
+          if (result.change?.ok) {
+            return { ok: true, findings: [], changeSet: result.change.changeSet, usage };
+          }
+          return {
+            ok: false,
+            reason: "invalid_output",
+            detail: result.change
+              ? `The sandbox couldn't apply the edits: ${JSON.stringify(result.change.reason)}.`
+              : "The sandbox gave no change.",
+            usage,
+            rawResult: rawResult(),
+          };
+        }
+        if (type === "explain_finding") {
           const explanation = parseExplanationResult(result.text);
           if (explanation && explanationFitsInRequest(explanation)) {
             return { ok: true, findings: [], explanation, usage };
+          }
+        } else if (type === "plan_fix") {
+          const fixPlan = parsePlanResult(result.text);
+          if (fixPlan && planFitsInRequest(fixPlan)) {
+            return { ok: true, findings: [], plan: fixPlan, usage };
           }
         } else {
           const findings = parseReviewResult(result.text);
@@ -200,12 +249,53 @@ class JobRun {
         return {
           ok: false,
           reason: "invalid_output",
-          detail: explain
-            ? "The agent's answer doesn't have one valid JSON block with a verdict and a text."
-            : "The agent's answer doesn't have one valid JSON block with findings.",
+          detail: INVALID_OUTPUT[type],
           usage,
-          rawResult: cutToJsonBytes(result.text, MAX_RAW_RESULT_BYTES),
+          rawResult: rawResult(),
         };
+      }
+    }
+  }
+
+  /**
+   * Gives the API the change set before the job is reported as done: a job whose change the API
+   * didn't take didn't succeed. An answer that never came may be sent again, because the API
+   * answers an identical change set with 200.
+   */
+  private async sendChangeSet(outcome: Outcome & { ok: true }): Promise<Outcome> {
+    const { jobId, leaseId } = this.job;
+    const { changeSet, usage } = outcome;
+    if (!changeSet) return outcome;
+    const failed = (detail: string): Outcome => ({
+      ok: false,
+      reason: "agent_error",
+      detail,
+      usage,
+    });
+    // The worst case of the encoding (a quote or a backslash takes two bytes, a control character
+    // six) may pass the API's body limit: say so here, not with a 413 after the money is spent.
+    if (Buffer.byteLength(JSON.stringify(changeSet)) > MAX_CHANGE_SET_REQUEST_BYTES) {
+      return failed("The change set is too large to send.");
+    }
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await this.deps.api.changeSet(jobId, leaseId, changeSet);
+        // Sent after the time limit or a shutdown: the stop's own reason is what gets reported.
+        if (this.stopReason !== undefined && this.stopReason !== "lost") throw new Stopped();
+        return { ...outcome, changeSet: undefined };
+      } catch (err) {
+        if (err instanceof Stopped) throw err;
+        if (err instanceof ApiConflictError && err.code === "job_lease_lost") this.stop("lost");
+        if (err instanceof ApiConflictError || attempt >= CHANGE_SET_ATTEMPTS) {
+          this.deps.log("warn", "the change set wasn't taken", { jobId, reason: messageOf(err) });
+          return failed("The API didn't take the change set.");
+        }
+        if (!(err instanceof ApiUnavailableError)) {
+          this.deps.log("warn", "the change set was refused", { jobId, reason: messageOf(err) });
+          return failed("The API didn't take the change set.");
+        }
+        await sleep(this.deps.retryMs ?? CHANGE_SET_RETRY_MS, this.stopper.signal);
+        if (this.stopReason !== undefined) throw new Stopped();
       }
     }
   }
@@ -222,16 +312,19 @@ class JobRun {
     return this.deps.source.download(grant, this.stopper.signal);
   }
 
-  private async runAgent(source: Source, finding?: AgentFinding): Promise<AgentResult> {
+  private async runAgent(
+    source: Source,
+    finding?: AgentFinding,
+    plan?: FixPlanResult,
+  ): Promise<AgentResult> {
     const { jobId, type, limits } = this.job;
     const { signal } = this.stopper;
     if (signal.aborted) throw new Stopped();
-    // run() lets only these two get here.
-    if (type !== "security_review" && type !== "explain_finding") throw new Error("Not a review");
     const run = this.deps.runner.run({
       jobId,
       type,
       ...(finding === undefined ? {} : { finding }),
+      ...(plan === undefined ? {} : { plan }),
       limits,
       source,
       signal,
@@ -331,6 +424,39 @@ function unlessStopped<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> 
     if (signal.aborted) onAbort();
     signal.addEventListener("abort", onAbort, { once: true });
     promise.finally(() => signal.removeEventListener("abort", onAbort)).then(resolve, reject);
+  });
+}
+
+const STAGES = {
+  security_review: "security_review",
+  explain_finding: "security_review",
+  plan_fix: "plan",
+  implement_fix: "code",
+} as const satisfies Record<RunType, string>;
+
+const INVALID_OUTPUT: Record<Exclude<RunType, "implement_fix">, string> = {
+  security_review: "The agent's answer doesn't have one valid JSON block with findings.",
+  explain_finding:
+    "The agent's answer doesn't have one valid JSON block with a verdict and a text.",
+  plan_fix: "The agent's answer doesn't have one valid JSON block with a plan.",
+};
+
+/** Tries to give the API a change set, and the wait between two of them. */
+const CHANGE_SET_ATTEMPTS = 3;
+/** The API takes 2 MB; what is around the change set takes a little. */
+const MAX_CHANGE_SET_REQUEST_BYTES = 2 * 1024 * 1024 - 4_096;
+const CHANGE_SET_RETRY_MS = 2_000;
+
+/** Waits, or ends early without an error when the job is stopped. */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    }
   });
 }
 
