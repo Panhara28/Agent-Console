@@ -75,9 +75,15 @@ export function ChangeCard({ change }: Readonly<{ change: FixChangeView }>) {
           </li>
         ))}
       </ul>
-      {change.publishError && (
+      {change.publishError && !pull && (
         <p role="status" className="mt-2 text-sm text-destructive">
           No pull request was opened: {PUBLISH_ERRORS[change.publishError]}
+        </p>
+      )}
+      {change.publishError && pull && (
+        <p role="status" className="mt-2 text-sm text-destructive">
+          Publishing was given up ({PUBLISH_ERRORS[change.publishError]}), but GitHub has pull
+          request #{pull.number}: review it, or close it on GitHub.
         </p>
       )}
       {!change.publishError && !pull && <p role="status">Opening the pull request…</p>}

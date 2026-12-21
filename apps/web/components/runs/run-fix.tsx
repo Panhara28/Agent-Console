@@ -4,17 +4,21 @@ import { useQuery } from "@tanstack/react-query";
 import { RunFixResponseSchema } from "@agent-console/shared";
 import { ChangeCard, PlanText } from "@/components/findings/fix-parts";
 import { api } from "@/lib/api";
-import { changeIsMoving } from "@/lib/fix-view";
+import { changeIsMoving, MAX_POLLS } from "@/lib/fix-view";
 
 const POLL_MS = 3000;
 
 /** The plan of a fix run, and what the fix made and where its pull request stands. */
-export function RunFix({ runId }: Readonly<{ runId: string }>) {
+export function RunFix({ runId, running }: Readonly<{ runId: string; running: boolean }>) {
   const query = useQuery({
     queryKey: ["run-fix", runId],
     queryFn: () => api.get(`/runs/${runId}/fix`, RunFixResponseSchema),
+    // While the run itself is going, its plan or change may arrive at any moment.
     refetchInterval: (state) =>
-      changeIsMoving(state.state.data?.change ?? null) ? POLL_MS : false,
+      (running || changeIsMoving(state.state.data?.change ?? null)) &&
+      state.state.dataUpdateCount < MAX_POLLS
+        ? POLL_MS
+        : false,
   });
   if (query.isPending) return <p className="text-xs text-muted-foreground">Loading…</p>;
   if (query.isError) {

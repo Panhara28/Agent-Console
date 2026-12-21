@@ -16,7 +16,11 @@ import { fixture, from, type Payload, sendWebhook } from "./github-webhooks";
 import { asWorker, createTestApp, postJson, signedInUser } from "./helpers";
 import { finding, startedJob, succeeded, usage } from "./jobs";
 
-const aPlan = { summary: "Use a parameterised query", text: "Change a.ts.", files: ["a.ts"] };
+const aPlan = {
+  summary: "Use a parameterised query",
+  text: "Change a.ts.",
+  files: ["a.ts", "src/new.ts"],
+};
 const aChange = {
   summary: "Parameterised the query",
   files: [
@@ -194,9 +198,9 @@ describe("publishing an approved change (e2e)", () => {
     });
     expect(seen.change).toEqual({
       summary: "Parameterised the query",
-      // The plan listed a.ts only: both files are flagged.
+      // The plan listed src/new.ts, not README.fix.md (and an exact match: case counts).
       files: [
-        { path: "src/new.ts", action: "create", bytes: 20, unlisted: true },
+        { path: "src/new.ts", action: "create", bytes: 20, unlisted: false },
         { path: "README.fix.md", action: "create", bytes: 7, unlisted: true },
       ],
       publishError: null,

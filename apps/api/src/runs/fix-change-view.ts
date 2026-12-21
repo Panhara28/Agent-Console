@@ -1,4 +1,4 @@
-import { type FixChangeView, FixChangeViewSchema, foldPath } from "@agent-console/shared";
+import { type FixChangeView, FixChangeViewSchema } from "@agent-console/shared";
 import { PrismaService } from "../prisma/prisma.service";
 import { checksByCommit } from "../repositories/ci-checks";
 import { ciStatus } from "../repositories/ci-status";
@@ -6,7 +6,7 @@ import { ciStatus } from "../repositories/ci-status";
 /**
  * What the implement_fix run `runId` made and where its pull request stands: null before the
  * worker has sent a change. The files are those the sandbox made, flagged when the approved plan
- * didn't list them (the plan's list is a hint, not a limit). No file text is read or returned.
+ * didn't list them, compared exactly (the plan's list is a hint, not a limit). No file text is read or returned.
  */
 export async function fixChangeView(
   prisma: PrismaService,
@@ -29,14 +29,14 @@ export async function fixChangeView(
   if (!change) return null;
   const listed = new Set(
     (Array.isArray(planFiles) ? planFiles : []).flatMap((path) =>
-      typeof path === "string" ? [foldPath(path)] : [],
+      typeof path === "string" ? [path] : [],
     ),
   );
   const files = (Array.isArray(change.files) ? change.files : []).flatMap((file) => {
     if (typeof file !== "object" || file === null || Array.isArray(file)) return [];
     const { path, action, bytes } = file as Record<string, unknown>;
     if (typeof path !== "string") return [];
-    return [{ path, action, bytes, unlisted: !listed.has(foldPath(path)) }];
+    return [{ path, action, bytes, unlisted: !listed.has(path) }];
   });
   const { repositoryId, repository } = change.run;
   const pull =

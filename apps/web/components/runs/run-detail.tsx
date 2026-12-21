@@ -94,7 +94,7 @@ export function RunDetail({ runId }: Readonly<{ runId: string }>) {
       )}
       {(run.type === "plan_fix" || run.type === "implement_fix") && (
         <Section title="Fix">
-          <RunFix runId={runId} />
+          <RunFix runId={runId} running={!isFinished(run)} />
         </Section>
       )}
       <Section title="Log">

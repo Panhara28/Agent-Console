@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { ChangeCard, PlanText } from "@/components/findings/fix-parts";
 import { Label } from "@/components/ui/label";
 import { api } from "@/lib/api";
-import { canStartPlan, fixFailure, fixIsMoving, fixView } from "@/lib/fix-view";
+import { canStartPlan, fixFailure, fixIsMoving, fixView, MAX_POLLS } from "@/lib/fix-view";
 import { isUnsettled, sendWithRetry } from "@/lib/idempotent";
 
 const POLL_MS = 3000;
@@ -36,7 +36,9 @@ export function FixPanel({ findingId }: Readonly<{ findingId: string }>) {
     queryKey,
     queryFn: () => api.get(`/findings/${findingId}/fix`, FindingFixResponseSchema),
     refetchInterval: (state) =>
-      state.state.data && fixIsMoving(fixView(state.state.data), state.state.data.change)
+      state.state.data &&
+      fixIsMoving(fixView(state.state.data), state.state.data.change) &&
+      state.state.dataUpdateCount < MAX_POLLS
         ? POLL_MS
         : false,
   });

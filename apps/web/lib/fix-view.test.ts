@@ -113,7 +113,9 @@ describe("changeIsMoving", () => {
     expect(changeIsMoving(null)).toBe(false);
     expect(changeIsMoving(change(null))).toBe(true);
     expect(changeIsMoving(change(pull({ ciStatus: "pending" })))).toBe(true);
-    expect(changeIsMoving(change(pull({ ciStatus: "none" })))).toBe(false);
+    expect(changeIsMoving(change(pull({ ciStatus: "none" })))).toBe(true);
+    expect(changeIsMoving(change(pull({ state: "closed", ciStatus: "none" })))).toBe(false);
+    expect(changeIsMoving(change(pull({ ciStatus: "success" })))).toBe(false);
     expect(changeIsMoving(change(pull({ ciStatus: "failure" })))).toBe(false);
     expect(changeIsMoving(change(pull({ state: "merged", ciStatus: "pending" })))).toBe(false);
     expect(changeIsMoving(change(null, "github_refused"))).toBe(false);
@@ -122,7 +124,7 @@ describe("changeIsMoving", () => {
   it("keeps a finished fix polling only while its change moves", () => {
     const done = { kind: "implemented", runId: "i" } as const;
     expect(fixIsMoving(done, change(null))).toBe(true);
-    expect(fixIsMoving(done, change(pull({})))).toBe(false);
+    expect(fixIsMoving(done, change(pull({ ciStatus: "success" })))).toBe(false);
     expect(fixIsMoving({ kind: "awaiting_approval" }, change(null))).toBe(false);
   });
 });
