@@ -1,6 +1,6 @@
 import type { FindingFixResponse } from "@agent-console/shared";
 import { ApiError } from "./api";
-import { canStartPlan, fixFailure, fixIsMoving, fixView } from "./fix-view";
+import { canStartPlan, changeIsMoving, fixFailure, fixIsMoving, fixView } from "./fix-view";
 
 const plan = (status: string) => ({
   status,
@@ -93,5 +93,38 @@ describe("fixFailure", () => {
     const hostile = new ApiError(500, undefined, undefined, { message: "<b>secret</b>" });
     expect(fixFailure(hostile, "approve")).not.toContain("secret");
     expect(fixFailure(new Error("x"), "start")).toMatch(/Try again/);
+  });
+});
+
+describe("changeIsMoving", () => {
+  const change = (pullRequest: object | null, publishError: string | null = null) =>
+    ({ summary: "s", files: [], publishError, pullRequest }) as never;
+  const pull = (over: object) => ({
+    number: 1,
+    url: "https://github.com/o/r/pull/1",
+    state: "open",
+    draft: true,
+    ciStatus: "success",
+    headChanged: false,
+    ...over,
+  });
+
+  it("moves until the pull request is open and CI has answered", () => {
+    expect(changeIsMoving(null)).toBe(false);
+    expect(changeIsMoving(change(null))).toBe(true);
+    expect(changeIsMoving(change(pull({ ciStatus: "pending" })))).toBe(true);
+    expect(changeIsMoving(change(pull({ ciStatus: "none" })))).toBe(true);
+    expect(changeIsMoving(change(pull({ state: "closed", ciStatus: "none" })))).toBe(false);
+    expect(changeIsMoving(change(pull({ ciStatus: "success" })))).toBe(false);
+    expect(changeIsMoving(change(pull({ ciStatus: "failure" })))).toBe(false);
+    expect(changeIsMoving(change(pull({ state: "merged", ciStatus: "pending" })))).toBe(false);
+    expect(changeIsMoving(change(null, "github_refused"))).toBe(false);
+  });
+
+  it("keeps a finished fix polling only while its change moves", () => {
+    const done = { kind: "implemented", runId: "i" } as const;
+    expect(fixIsMoving(done, change(null))).toBe(true);
+    expect(fixIsMoving(done, change(pull({ ciStatus: "success" })))).toBe(false);
+    expect(fixIsMoving({ kind: "awaiting_approval" }, change(null))).toBe(false);
   });
 });

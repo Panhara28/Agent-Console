@@ -15,6 +15,7 @@ import { isApproverRole } from "../access/access.decorators";
 import { AuditService } from "../audit/audit.service";
 import type { ClientInfo } from "../common/http";
 import { PrismaService } from "../prisma/prisma.service";
+import { fixChangeView } from "../runs/fix-change-view";
 import { lockUser } from "../users/admin-lock";
 import { FINDING_SELECT, findingPage, toFinding } from "./finding-records";
 
@@ -97,6 +98,7 @@ export class FindingsService {
         createdAt: fixPlan.createdAt.toISOString(),
       },
       implementRun,
+      change: await fixChangeView(this.prisma, fixPlan?.implementRunId ?? null, fixPlan?.files),
     });
   }
 

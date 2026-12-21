@@ -102,7 +102,12 @@ describe.each([
             .expect(200)
         ).body,
       );
-    expect(await read(empty)).toEqual({ planRun: null, plan: null, implementRun: null });
+    expect(await read(empty)).toEqual({
+      planRun: null,
+      plan: null,
+      implementRun: null,
+      change: null,
+    });
 
     const { findingId, planRunId } = await planned();
     expect(await read(findingId)).toMatchObject({

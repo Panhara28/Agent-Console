@@ -117,6 +117,7 @@ describe("planning a fix (e2e)", () => {
       planRunId: job.run.id,
       plan: { status: "awaiting_approval", ...aPlan, createdAt: expect.any(String) },
       implementRunId: null,
+      change: null,
     });
     expect(await statusOf(id)).toBe("fixing");
     // Only in its own table, not in the run's events.

@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { INestApplication } from "@nestjs/common";
 import {
+  FindingFixResponseSchema,
   IDEMPOTENCY_KEY_HEADER,
   RunFixResponseSchema,
   RunSchema,
   StartJobResponseSchema,
 } from "@agent-console/shared";
+import request from "supertest";
 import { FixPublisher } from "../src/jobs/fix-publisher";
 import { JobSweeper } from "../src/jobs/job-sweeper.service";
 import { PrismaService } from "../src/prisma/prisma.service";
@@ -14,7 +16,11 @@ import { fixture, from, type Payload, sendWebhook } from "./github-webhooks";
 import { asWorker, createTestApp, postJson, signedInUser } from "./helpers";
 import { finding, startedJob, succeeded, usage } from "./jobs";
 
-const aPlan = { summary: "Use a parameterised query", text: "Change a.ts.", files: ["a.ts"] };
+const aPlan = {
+  summary: "Use a parameterised query",
+  text: "Change a.ts.",
+  files: ["a.ts", "src/new.ts"],
+};
 const aChange = {
   summary: "Parameterised the query",
   files: [
@@ -172,6 +178,76 @@ describe("publishing an approved change (e2e)", () => {
       "fix.pull_request_opened",
       "fix.pushed",
     ]);
+  });
+
+  it("shows the change, flags files the plan didn't list, and reports the pull request", async () => {
+    const { findingId, planRun, implementRunId, job, repository } = await implementing();
+    const viewer = await signedInUser(prisma, "viewer");
+    const asView = (path: string) =>
+      request(app.getHttpServer()).get(path).set("Cookie", viewer.cookie).expect(200);
+    // Nothing yet: the worker hasn't sent a change.
+    expect(RunFixResponseSchema.parse((await asView(`/runs/${planRun.id}/fix`)).body).change).toBe(
+      null,
+    );
+
+    await published(job);
+    const seen = FindingFixResponseSchema.parse((await asView(`/findings/${findingId}/fix`)).body);
+    const owner = await prisma.repository.findUniqueOrThrow({
+      where: { id: repository.dbId },
+      select: { owner: true, name: true },
+    });
+    expect(seen.change).toEqual({
+      summary: "Parameterised the query",
+      // The plan listed src/new.ts, not README.fix.md (and an exact match: case counts).
+      files: [
+        { path: "src/new.ts", action: "create", bytes: 20, unlisted: false },
+        { path: "README.fix.md", action: "create", bytes: 7, unlisted: true },
+      ],
+      publishError: null,
+      pullRequest: {
+        number: 1,
+        url: `https://github.com/${owner.owner}/${owner.name}/pull/1`,
+        state: "open",
+        draft: true,
+        ciStatus: "none",
+        headChanged: false,
+      },
+    });
+    const byRun = RunFixResponseSchema.parse((await asView(`/runs/${planRun.id}/fix`)).body);
+    expect(byRun.change).toEqual(seen.change);
+    // No text of a file is ever returned.
+    expect(JSON.stringify(seen)).not.toContain("export const q");
+
+    // A commit pushed to the branch is noticed, and the CI status follows the head commit.
+    await prisma.pullRequest.create({
+      data: {
+        repositoryId: repository.dbId,
+        number: 1,
+        title: "Fix",
+        state: "open",
+        draft: true,
+        headRef: `agent-console/fix-${implementRunId}`,
+        headSha: "b".repeat(40),
+        baseRef: "main",
+        githubUpdatedAt: new Date(),
+      },
+    });
+    await prisma.ciCheck.create({
+      data: {
+        repositoryId: repository.dbId,
+        source: "workflow_run",
+        externalId: BigInt(Date.now()),
+        producerId: 1n,
+        event: "pull_request",
+        name: "ci",
+        headSha: "b".repeat(40),
+        status: "completed",
+        conclusion: "failure",
+        githubUpdatedAt: new Date(),
+      },
+    });
+    const later = FindingFixResponseSchema.parse((await asView(`/findings/${findingId}/fix`)).body);
+    expect(later.change?.pullRequest).toMatchObject({ headChanged: true, ciStatus: "failure" });
   });
 
   it("links the pull request and closes the finding when it is merged", async () => {
