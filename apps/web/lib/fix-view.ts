@@ -20,6 +20,16 @@ export type FixView =
   | { kind: "implementation_failed"; runId: string }
   | { kind: "implemented"; runId: string };
 
+/** Whether the change still moves: the pull request isn't open yet, or CI is running. */
+export function changeIsMoving(change: FindingFixResponse["change"]): boolean {
+  return (
+    change !== null &&
+    change.publishError === null &&
+    (change.pullRequest === null ||
+      (change.pullRequest.state === "open" && change.pullRequest.ciStatus === "pending"))
+  );
+}
+
 const active = (status: string | undefined) => status === "queued" || status === "running";
 
 export function fixView({ planRun, plan, implementRun }: FindingFixResponse): FixView {
@@ -42,8 +52,10 @@ export function fixView({ planRun, plan, implementRun }: FindingFixResponse): Fi
 }
 
 /** Whether the panel should ask the API again soon. */
-export const fixIsMoving = (view: FixView) =>
-  view.kind === "planning" || view.kind === "implementing";
+export const fixIsMoving = (view: FixView, change: FindingFixResponse["change"] = null) =>
+  view.kind === "planning" ||
+  view.kind === "implementing" ||
+  (view.kind === "implemented" && changeIsMoving(change));
 
 /** Whether Fix it may start a plan now. The API decides for good; this only hides what can't work. */
 export const canStartPlan = (view: FixView) =>

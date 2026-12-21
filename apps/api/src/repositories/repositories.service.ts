@@ -23,10 +23,10 @@ import type { ClientInfo } from "../common/http";
 import { retryOnWriteConflict } from "../common/write-conflict";
 import { GitHubAppClient, GitHubError, type GitHubRepository } from "../github/github-app.client";
 import { installationProblems } from "../github/installation-rules";
-import { Prisma } from "../generated/prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { assertActorIsActiveAdmin } from "../users/admin-lock";
-import { type CiResult, ciStatus } from "./ci-status";
+import { checksByCommit } from "./ci-checks";
+import { ciStatus } from "./ci-status";
 
 /** Exactly the RepositorySummary fields. GitHub's ids stay inside the API. */
 const SUMMARY_SELECT = {
@@ -242,7 +242,8 @@ export class RepositoriesService {
       },
     });
     const page = rows.slice(0, query.limit);
-    const checks = await this.checksByCommit(
+    const checks = await checksByCommit(
+      this.prisma,
       id,
       page.map((row) => row.headSha),
     );
@@ -255,33 +256,6 @@ export class RepositoriesService {
       })),
       nextCursor: rows.length > query.limit ? (page.at(-1)?.number ?? null) : null,
     });
-  }
-
-  /**
-   * Each commit's newest run of every workflow (or app) and trigger. GitHub's run ids only grow.
-   * Picked in SQL, because scheduled or manual runs can pile up on one commit without limit.
-   */
-  private async checksByCommit(
-    repositoryId: string,
-    shas: string[],
-  ): Promise<Map<string, CiResult[]>> {
-    const byCommit = new Map<string, CiResult[]>();
-    if (shas.length === 0) return byCommit;
-    const rows = await this.prisma.$queryRaw<(CiResult & { headSha: string })[]>`
-      SELECT headSha, status, conclusion FROM (
-        SELECT headSha, status, conclusion, ROW_NUMBER() OVER (
-          PARTITION BY headSha, source, producerId, event ORDER BY externalId DESC
-        ) AS newest
-        FROM \`CiCheck\`
-        WHERE repositoryId = ${repositoryId} AND headSha IN (${Prisma.join(shas)})
-      ) AS runs
-      WHERE newest = 1`;
-    for (const { headSha, ...result } of rows) {
-      const list = byCommit.get(headSha);
-      if (list) list.push(result);
-      else byCommit.set(headSha, [result]);
-    }
-    return byCommit;
   }
 
   private async lookUp({

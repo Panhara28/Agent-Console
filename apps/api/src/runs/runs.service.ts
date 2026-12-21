@@ -54,6 +54,7 @@ import {
 } from "../jobs/job-policy";
 import { DAILY_BUDGETS, spentToday } from "../jobs/budgets";
 import { PrismaService } from "../prisma/prisma.service";
+import { fixChangeView } from "./fix-change-view";
 import { retryOnWriteConflict } from "../common/write-conflict";
 import { lockUser } from "../users/admin-lock";
 
@@ -204,6 +205,7 @@ export class RunsService {
         createdAt: row.createdAt.toISOString(),
       },
       implementRunId: row?.implementRunId ?? null,
+      change: await fixChangeView(this.prisma, row?.implementRunId ?? null, row?.files),
     });
   }
 

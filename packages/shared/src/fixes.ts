@@ -242,6 +242,45 @@ export const RejectPlanRequestSchema = z
 export type RejectPlanRequest = z.infer<typeof RejectPlanRequestSchema>;
 
 /**
+ * What an implement_fix run made, and where it stands on GitHub. Every text is untrusted; the URL
+ * can only be a pull request of github.com (the schema refuses any other).
+ */
+export const FixChangeViewSchema = z
+  .object({
+    summary: z.string(),
+    files: z.array(
+      z
+        .object({
+          path: z.string(),
+          action: z.enum(["create", "modify", "delete"]),
+          bytes: z.number().int().min(0),
+          /** The approved plan didn't list this file. */
+          unlisted: z.boolean(),
+        })
+        .strict(),
+    ),
+    /** Why no pull request opened, when publishing failed. */
+    publishError: z
+      .enum(["branch_exists", "github_refused", "not_approved", "draft_unsupported"])
+      .nullable(),
+    /** Null until the pull request is open. */
+    pullRequest: z
+      .object({
+        number: z.number().int(),
+        url: z.string().regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[0-9]+$/),
+        state: z.enum(["open", "closed", "merged"]),
+        draft: z.boolean(),
+        ciStatus: z.enum(["none", "pending", "success", "failure"]),
+        /** Someone pushed to the branch: the head isn't the commit the agent's change made. */
+        headChanged: z.boolean(),
+      })
+      .strict()
+      .nullable(),
+  })
+  .strict();
+export type FixChangeView = z.infer<typeof FixChangeViewSchema>;
+
+/**
  * GET /findings/:id/fix: the latest plan_fix run of a finding, its plan once it has one, and the
  * run that carries the plan out once it is approved. Every text is untrusted.
  */
@@ -259,6 +298,7 @@ export const FindingFixResponseSchema = z
       .strict()
       .nullable(),
     implementRun: z.object({ id: z.string(), status: RunStatusSchema }).strict().nullable(),
+    change: FixChangeViewSchema.nullable(),
   })
   .strict();
 export type FindingFixResponse = z.infer<typeof FindingFixResponseSchema>;
@@ -282,6 +322,7 @@ export const RunFixResponseSchema = z
       .nullable(),
     /** Set once the plan is approved. */
     implementRunId: z.string().nullable(),
+    change: FixChangeViewSchema.nullable(),
   })
   .strict();
 export type RunFixResponse = z.infer<typeof RunFixResponseSchema>;

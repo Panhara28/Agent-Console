@@ -4,6 +4,7 @@ import Link from "next/link";
 import { PageShell } from "@/components/layout/page-shell";
 import { Pipeline } from "@/components/runs/pipeline";
 import { RunFindings } from "@/components/runs/run-findings";
+import { RunFix } from "@/components/runs/run-fix";
 import { RunLog } from "@/components/runs/run-log";
 import { StatusBadge } from "@/components/status-badge";
 import { Card, CardContent } from "@/components/ui/card";
@@ -89,6 +90,11 @@ export function RunDetail({ runId }: Readonly<{ runId: string }>) {
               {stream.provisional} reported so far. They appear here if the run succeeds.
             </p>
           )}
+        </Section>
+      )}
+      {(run.type === "plan_fix" || run.type === "implement_fix") && (
+        <Section title="Fix">
+          <RunFix runId={runId} />
         </Section>
       )}
       <Section title="Log">

@@ -15,10 +15,9 @@ import Link from "next/link";
 import { useId, useRef, useState, type FormEvent } from "react";
 import { useUser } from "@/components/auth/auth-gate";
 import { Button } from "@/components/ui/button";
+import { ChangeCard, PlanText } from "@/components/findings/fix-parts";
 import { Label } from "@/components/ui/label";
-import { UntrustedText } from "@/components/untrusted-text";
 import { api } from "@/lib/api";
-import { formatDateTime } from "@/lib/format";
 import { canStartPlan, fixFailure, fixIsMoving, fixView } from "@/lib/fix-view";
 import { isUnsettled, sendWithRetry } from "@/lib/idempotent";
 
@@ -37,7 +36,9 @@ export function FixPanel({ findingId }: Readonly<{ findingId: string }>) {
     queryKey,
     queryFn: () => api.get(`/findings/${findingId}/fix`, FindingFixResponseSchema),
     refetchInterval: (state) =>
-      state.state.data && fixIsMoving(fixView(state.state.data)) ? POLL_MS : false,
+      state.state.data && fixIsMoving(fixView(state.state.data), state.state.data.change)
+        ? POLL_MS
+        : false,
   });
   // The finding's status and the run lists change with a fix.
   const refresh = () =>
@@ -96,34 +97,7 @@ export function FixPanel({ findingId }: Readonly<{ findingId: string }>) {
           The last plan didn&apos;t finish.
         </p>
       )}
-      {plan && (
-        <div className="mb-3">
-          <p className="text-xs text-muted-foreground">
-            {formatDateTime(plan.createdAt)} · An AI&apos;s plan: read it before you rely on it.
-          </p>
-          <p className="mt-1 font-medium">
-            <UntrustedText text={plan.summary} />
-          </p>
-          <p className="mt-1">
-            <UntrustedText text={plan.text} />
-          </p>
-          {plan.files.length > 0 && (
-            <>
-              <p className="mt-2 text-xs text-muted-foreground">
-                Files it expects to change (a hint: the fix may change others, and the pull request
-                flags them)
-              </p>
-              <ul className="font-mono text-xs">
-                {plan.files.map((file, index) => (
-                  <li key={`${index}:${file}`}>
-                    <UntrustedText text={file} />
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </div>
-      )}
+      {plan && <PlanText plan={plan} />}
       {view.kind === "awaiting_approval" && planRun && (
         <Decision planRunId={planRun.id} canDecide={isApproverRole(role)} onDecided={refresh} />
       )}
@@ -147,12 +121,13 @@ export function FixPanel({ findingId }: Readonly<{ findingId: string }>) {
       )}
       {view.kind === "implemented" && (
         <p role="status">
-          The fix was written. The pull request, when it opens, is a draft for you to review.{" "}
+          The fix was written.{" "}
           <Link className="underline underline-offset-4" href={`/runs/${view.runId}`}>
             See the run
           </Link>
         </p>
       )}
+      {query.data.change && <ChangeCard change={query.data.change} />}
       {view.kind === "implementation_failed" && (
         <p role="status" className="text-sm text-muted-foreground">
           The fix didn&apos;t come about, so the finding is open again.{" "}
